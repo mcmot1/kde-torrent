@@ -209,9 +209,6 @@ function listTorrents() { return client ? client.torrents.map(serialize) : []; }
 
 async function addTorrent(source) {
   const c = await getClient();
-  let existing = null;
-  try { existing = c.get(source); } catch { /* not found */ }
-  if (existing) return { ok: true, infoHash: existing.infoHash, dup: true };
   // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
   // Convert a .torrent file path into its raw bytes.
   let input = source;
@@ -222,6 +219,11 @@ async function addTorrent(source) {
       return { ok: false, error: 'Не удалось прочитать файл: ' + source };
     }
   }
+  // NOTE: client.get() is ASYNC in WebTorrent 3.x — without await it returns a
+  // Promise (always truthy), which used to make every add a false "duplicate".
+  let existing = null;
+  try { existing = await c.get(input); } catch { /* not found */ }
+  if (existing) return { ok: true, infoHash: existing.infoHash, dup: true };
   return new Promise((resolve) => {
     let done = false;
     const finish = (res) => { if (!done) { done = true; resolve(res); } };
@@ -530,22 +532,19 @@ app.whenReady().then(async () => {
     alog('ADDTEST START');
     (async () => {
       try {
-        alog('step: import webtorrent…');
-        const mod = await import('webtorrent');
-        alog('step: import OK');
-        const WebTorrent = mod.default || mod;
-        const c = new WebTorrent({ maxConns: 55 });
-        alog('step: client created');
         const dir = 'F:\\Фильмы\\torrent';
         const files = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.torrent'));
         alog('files found: ' + files.length);
-        const buf = fs.readFileSync(path.join(dir, files[0]));
-        alog('step: read file OK (' + buf.length + ' bytes)');
-        const t = c.add(buf, { path: downloadDir() });
-        alog('step: client.add returned');
-        t.on('metadata', () => alog('METADATA: ' + t.name));
-        t.on('ready', () => alog('READY'));
-        t.on('error', (e) => alog('TORRENT ERROR: ' + e.message));
+        alog('adding via addTorrent: ' + files[0]);
+        const res = await addTorrent(path.join(dir, files[0]));
+        alog('addTorrent result: ' + JSON.stringify(res));
+        setInterval(() => {
+          try {
+            alog('TICK client.torrents=' + (client ? client.torrents.length : -1) +
+              ' listTorrents=' + listTorrents().length +
+              ' stats=' + JSON.stringify({ torrents: listTorrents().length }));
+          } catch (e) { alog('TICK ERROR: ' + ((e && e.stack) || e)); }
+        }, 5000);
       } catch (e) { alog('ADDTEST ERROR: ' + ((e && e.stack) || e)); }
     })();
     setInterval(() => alog('ALIVE ' + Math.round(process.uptime()) + 's'), 5000);
