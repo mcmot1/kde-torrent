@@ -51,7 +51,16 @@ function configureUpdater() {
 
 function setupUpdates() {
   if (!configureUpdater()) return;
-  autoUpdater.on('update-available', (info) => send('log', 'Найдено обновление v' + info.version + ', скачиваю…'));
+  autoUpdater.on('update-available', (info) => {
+    send('log', 'Найдено обновление v' + info.version + ', скачиваю…');
+    try {
+      new Notification({ title: 'KDE Torrent', body: 'Скачивается обновление до версии ' + info.version }).show();
+    } catch { /* ignore */ }
+  });
+  autoUpdater.on('download-progress', (p) => {
+    send('log', 'Скачивание обновления: ' + Math.round(p.percent) + '%');
+  });
+  autoUpdater.on('update-not-available', () => send('log', 'Обновлений нет — у вас последняя версия'));
   autoUpdater.on('update-downloaded', async () => {
     const r = await dialog.showMessageBox(win, {
       type: 'info', title: 'Обновление KDE Torrent',
@@ -61,7 +70,7 @@ function setupUpdates() {
     if (r.response === 0) autoUpdater.quitAndInstall();
   });
   autoUpdater.on('error', (e) => send('log', 'Ошибка обновления: ' + e.message));
-  setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 10000);
+  setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 5000);
 }
 
 const pausedSet = new Set();           // infoHashes paused by user
