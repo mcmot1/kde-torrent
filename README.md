@@ -6,6 +6,8 @@
 
 Десктопный торрент‑клиент для Windows на **Electron + WebTorrent**. Полностью русскоязычный интерфейс, тёмная тема, стриминг видео во время загрузки.
 
+> **English:** Desktop torrent client for Windows built on Electron + WebTorrent, with streaming playback during download. See the full description [below](#english).
+
 ![Скриншот](docs/screenshot.png)
 
 ## Возможности
@@ -46,5 +48,42 @@ npm run dist     # сборка установщика .exe в dist/
 См. [CHANGELOG.md](CHANGELOG.md) (доступна также в приложении: кнопка ⓘ).
 
 ## Лицензия
+
+MIT
+
+---
+
+## English
+
+Desktop torrent client for Windows built on **Electron + WebTorrent**. Russian-language UI, dark theme, video streaming while downloading.
+
+### Features
+
+- Download via magnet links and .torrent files (drag & drop into the window)
+- Built-in player: streams video/audio while downloading, with seek support
+- Pause, resume, remove, copy magnet link
+- Selective file download inside a torrent
+- Search, status filters, sortable columns
+- Speed graph and session statistics (downloaded/uploaded)
+- Create your own torrent from a file or folder (seeding)
+- Watch folder: automatically adds new .torrent files
+- System tray, completion notifications, taskbar progress
+- Torrents and window size persist between launches
+- Automatic update checks via GitHub Releases
+
+### Installation
+
+Download the installer from the [latest release](https://github.com/mcmot1/kde-torrent/releases/latest) — the `KDE Torrent Setup X.X.X.exe` file. The setup wizard lets you choose the install directory and creates a desktop shortcut.
+
+### Development
+
+```bash
+npm install      # install dependencies
+npm start        # run the app
+npm run snapshot # code snapshot (last 2 versions kept)
+npm run dist     # build the .exe installer into dist/
+```
+
+### License
 
 MIT
