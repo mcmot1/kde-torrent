@@ -286,9 +286,13 @@ document.addEventListener('drop', async (e) => {
   }
   for (const file of e.dataTransfer.files) {
     if (file.name.toLowerCase().endsWith('.torrent')) {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const res = await window.api.addBuffer(Array.from(buf));
-      log(res.ok ? 'Торрент добавлен: ' + file.name : 'Ошибка: ' + res.error);
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const res = await window.api.addBuffer(Array.from(buf));
+        log(res.ok ? 'Торрент добавлен: ' + file.name : 'Ошибка: ' + res.error);
+      } catch (err) {
+        log('Ошибка добавления: ' + err.message);
+      }
     }
   }
   refresh();
@@ -304,7 +308,10 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-function log(msg) { $('#log').textContent = msg || ''; }
+function log(msg) {
+  $('#log').textContent = msg || '';
+  try { window.api.logMsg(msg); } catch { /* ignore */ }
+}
 
 window.api.onTorrents((torrents) => render({ torrents, global: lastData.global }));
 window.api.onLog(log);

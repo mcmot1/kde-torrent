@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   remove: (hash) => ipcRenderer.invoke('remove', hash),
   setFile: (hash, index, selected) => ipcRenderer.invoke('set-file', { hash, index, selected }),
   stats: () => ipcRenderer.invoke('stats'),
+  logMsg: (msg) => ipcRenderer.invoke('log-msg', msg),
   play: (hash, index) => ipcRenderer.invoke('play', { hash, index }),
   streamUrl: (hash, index) => ipcRenderer.invoke('stream-url', { hash, index }),
   openFolder: () => ipcRenderer.invoke('open-folder'),

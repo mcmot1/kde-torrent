@@ -428,6 +428,7 @@ app.whenReady().then(async () => {
     }
     return listTorrents();
   });
+  ipcMain.handle('log-msg', (_e, msg) => appLog('[UI] ' + String(msg)));
   ipcMain.handle('stats', () => {
     try {
       if (win && !win.isDestroyed()) win.setProgressBar(aggregateProgress());
