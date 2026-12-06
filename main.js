@@ -17,6 +17,57 @@ const MIME = {
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 const startedAt = Date.now();
 
+// ---------- crash guard: log fatal errors instead of silently dying ----------
+let crashLogFile = null;
+function logCrash(kind, e) {
+  const line = '[' + new Date().toISOString() + '] ' + kind + ': ' + ((e && e.stack) || e) + '\n';
+  try {
+    if (!crashLogFile) crashLogFile = path.join(app.getPath('userData'), 'crash.log');
+    fs.appendFileSync(crashLogFile, line);
+  } catch { /* userData not ready yet */ }
+  try { send('log', 'Внутренняя ошибка: ' + ((e && e.message) || e)); } catch { /* ignore */ }
+}
+process.on('uncaughtException', (e) => logCrash('uncaughtException', e));
+process.on('unhandledRejection', (e) => logCrash('unhandledRejection', e));
+
+// fs-native-extensions ships a native .node binding that HARD-crashes under
+// Electron's Node ABI (exit 127, not a catchable JS error). WebTorrent pulls it
+// via random-access-file, which already has safe fallbacks when the module is
+// absent. So we pre-seed the require cache with a pure-JS stub before
+// WebTorrent is imported — locking/trim/sparse become harmless no-ops.
+try {
+  const fsextPath = require.resolve('fs-native-extensions');
+  require.cache[fsextPath] = {
+    id: fsextPath, filename: fsextPath, loaded: true,
+    exports: {
+      tryLock: () => true,
+      waitForLock: () => Promise.resolve(),
+      waitForLockSync: () => {},
+      tryDowngradeLock: () => true,
+      waitForDowngradeLock: () => Promise.resolve(),
+      waitForDowngradeLockSync: () => {},
+      tryUpgradeLock: () => true,
+      waitForUpgradeLock: () => Promise.resolve(),
+      waitForUpgradeLockSync: () => {},
+      unlock: () => {},
+      trim: () => Promise.resolve(),
+      trimSync: () => {},
+      sparse: () => Promise.resolve(),
+      sparseSync: () => {},
+      swap: () => Promise.resolve(),
+      swapSync: () => {},
+      getAttr: () => Promise.reject(new Error('xattr not supported')),
+      getAttrSync: () => { throw new Error('xattr not supported'); },
+      setAttr: () => Promise.resolve(),
+      setAttrSync: () => {},
+      removeAttr: () => Promise.resolve(),
+      removeAttrSync: () => {},
+      listAttrs: () => Promise.resolve([]),
+      listAttrsSync: () => [],
+    },
+  };
+} catch { /* fs-native-extensions not installed — nothing to stub */ }
+
 let client = null;
 let win = null;
 let tray = null;
@@ -107,7 +158,11 @@ async function getClient() {
   if (client) return client;
   const mod = await import('webtorrent');
   const WebTorrent = mod.default || mod;
-  client = new WebTorrent({ maxConns: settings.maxConns || 55 });
+  client = new WebTorrent({
+    maxConns: settings.maxConns || 55,
+    downloadLimit: (settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1,
+    uploadLimit: (settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1,
+  });
   client.on('error', (e) => send('log', 'Ошибка клиента: ' + e.message));
   startStreamServer();
   return client;
@@ -305,74 +360,6 @@ function createWindow() {
   }
 }
 
-// ---------- speed limiting (duty-cycle throttling) ----------
-// WebTorrent has no built-in rate limiting, so we pulse download/upload
-// phases: measure the natural speed and hold it near the configured limit.
-
-const throttleDownSet = new Set(); // infoHashes currently throttled by us
-let thDown = false, thDownAt = 0, lastDownOff = 0, downOffMs = 500, emaDown = 0;
-let thUp = false, thUpAt = 0, lastUpOff = 0, upOffMs = 500, emaUp = 0;
-
-function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); }
-
-function applyThrottleDown(on) {
-  if (!client) return;
-  for (const t of client.torrents) {
-    if (t.done || pausedSet.has(t.infoHash) || !t.files || !t.files.length) continue;
-    if (on) {
-      if (!throttleDownSet.has(t.infoHash)) {
-        throttleDownSet.add(t.infoHash);
-        t.files.forEach((f) => f.deselect());
-      }
-    } else if (throttleDownSet.delete(t.infoHash)) {
-      applySelections(t);
-    }
-  }
-}
-
-function applyThrottleUp() {
-  if (!client) return;
-  for (const t of client.torrents) {
-    (t.wires || []).forEach((w) => { try { w.destroy(); } catch { /* ignore */ } });
-  }
-}
-
-function throttleTick() {
-  if (!client) return;
-  const now = Date.now();
-  const dLim = (settings.downLimit || 0) * 1024;
-  const uLim = (settings.upLimit || 0) * 1024;
-
-  // download limit
-  if (!thDown) {
-    emaDown = 0.8 * emaDown + 0.2 * client.downloadSpeed;
-    if (dLim > 0 && emaDown > dLim && now - lastDownOff >= downOffMs) {
-      const duty = clamp(dLim / emaDown, 0.05, 0.95);
-      downOffMs = clamp(900 * (1 - duty) / duty, 200, 3000);
-      thDown = true; thDownAt = now;
-      applyThrottleDown(true);
-    }
-  } else if (now - thDownAt >= 900) {
-    thDown = false; lastDownOff = now;
-    applyThrottleDown(false);
-  }
-  if (dLim <= 0 && thDown) { thDown = false; applyThrottleDown(false); }
-
-  // upload limit (disconnects peers — also briefly affects downloads)
-  if (!thUp) {
-    emaUp = 0.8 * emaUp + 0.2 * client.uploadSpeed;
-    if (uLim > 0 && emaUp > uLim && now - lastUpOff >= upOffMs) {
-      const duty = clamp(uLim / emaUp, 0.05, 0.95);
-      upOffMs = clamp(900 * (1 - duty) / duty, 200, 3000);
-      thUp = true; thUpAt = now;
-      applyThrottleUp();
-    }
-  } else if (now - thUpAt >= 900) {
-    thUp = false; lastUpOff = now;
-  }
-  if (uLim <= 0 && thUp) { thUp = false; lastUpOff = now; }
-}
-
 // ---------- watch folder ----------
 
 function rescanWatchFolder() {
@@ -468,6 +455,10 @@ app.whenReady().then(async () => {
     settings = { ...settings, ...patch };
     saveJSON(settingsFile, settings);
     if (settings.downloadDir) fs.mkdirSync(downloadDir(), { recursive: true });
+    if (client) {
+      client.setDownloadLimit((settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1);
+      client.setUploadLimit((settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1);
+    }
     return { ...settings, downloadDir: downloadDir() };
   });
   ipcMain.handle('browse-dir', async () => {
@@ -505,7 +496,35 @@ app.whenReady().then(async () => {
 
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);
-  setInterval(throttleTick, 500);
+
+  // diagnostics: --addtest adds torrents from F:\Фильмы\torrent and logs to addtest.log
+  if (process.argv.includes('--addtest')) {
+    const logFile = path.join(userDataDir, 'addtest.log');
+    const alog = (s) => { try { fs.appendFileSync(logFile, '[' + new Date().toISOString() + '] ' + s + '\n'); } catch { /* ignore */ } };
+    alog('ADDTEST START');
+    (async () => {
+      try {
+        alog('step: import webtorrent…');
+        const mod = await import('webtorrent');
+        alog('step: import OK');
+        const WebTorrent = mod.default || mod;
+        const c = new WebTorrent({ maxConns: 55 });
+        alog('step: client created');
+        const dir = 'F:\\Фильмы\\torrent';
+        const files = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.torrent'));
+        alog('files found: ' + files.length);
+        const buf = fs.readFileSync(path.join(dir, files[0]));
+        alog('step: read file OK (' + buf.length + ' bytes)');
+        const t = c.add(buf, { path: downloadDir() });
+        alog('step: client.add returned');
+        t.on('metadata', () => alog('METADATA: ' + t.name));
+        t.on('ready', () => alog('READY'));
+        t.on('error', (e) => alog('TORRENT ERROR: ' + e.message));
+      } catch (e) { alog('ADDTEST ERROR: ' + ((e && e.stack) || e)); }
+    })();
+    setInterval(() => alog('ALIVE ' + Math.round(process.uptime()) + 's'), 5000);
+    setTimeout(() => { alog('ADDTEST END'); isQuitting = true; app.quit(); }, 60000);
+  }
 
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

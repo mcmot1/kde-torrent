@@ -1,6 +1,6 @@
 {
   "name": "kde-torrent",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Desktop torrent client (Electron + WebTorrent)",
   "main": "main.js",
   "scripts": {
