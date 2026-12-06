@@ -26,7 +26,10 @@ let streamPort = null;
 let isQuitting = false;
 
 let userDataDir = null;
-let settings = { downloadDir: null, watchFolder: '', maxConns: 55, updateRepo: 'mcmot1/kde-torrent' };
+let settings = {
+  downloadDir: null, watchFolder: '', maxConns: 55,
+  updateRepo: 'mcmot1/kde-torrent', downLimit: 0, upLimit: 0,
+};
 let stateFile = null;
 let settingsFile = null;
 
@@ -302,6 +305,74 @@ function createWindow() {
   }
 }
 
+// ---------- speed limiting (duty-cycle throttling) ----------
+// WebTorrent has no built-in rate limiting, so we pulse download/upload
+// phases: measure the natural speed and hold it near the configured limit.
+
+const throttleDownSet = new Set(); // infoHashes currently throttled by us
+let thDown = false, thDownAt = 0, lastDownOff = 0, downOffMs = 500, emaDown = 0;
+let thUp = false, thUpAt = 0, lastUpOff = 0, upOffMs = 500, emaUp = 0;
+
+function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); }
+
+function applyThrottleDown(on) {
+  if (!client) return;
+  for (const t of client.torrents) {
+    if (t.done || pausedSet.has(t.infoHash) || !t.files || !t.files.length) continue;
+    if (on) {
+      if (!throttleDownSet.has(t.infoHash)) {
+        throttleDownSet.add(t.infoHash);
+        t.files.forEach((f) => f.deselect());
+      }
+    } else if (throttleDownSet.delete(t.infoHash)) {
+      applySelections(t);
+    }
+  }
+}
+
+function applyThrottleUp() {
+  if (!client) return;
+  for (const t of client.torrents) {
+    (t.wires || []).forEach((w) => { try { w.destroy(); } catch { /* ignore */ } });
+  }
+}
+
+function throttleTick() {
+  if (!client) return;
+  const now = Date.now();
+  const dLim = (settings.downLimit || 0) * 1024;
+  const uLim = (settings.upLimit || 0) * 1024;
+
+  // download limit
+  if (!thDown) {
+    emaDown = 0.8 * emaDown + 0.2 * client.downloadSpeed;
+    if (dLim > 0 && emaDown > dLim && now - lastDownOff >= downOffMs) {
+      const duty = clamp(dLim / emaDown, 0.05, 0.95);
+      downOffMs = clamp(900 * (1 - duty) / duty, 200, 3000);
+      thDown = true; thDownAt = now;
+      applyThrottleDown(true);
+    }
+  } else if (now - thDownAt >= 900) {
+    thDown = false; lastDownOff = now;
+    applyThrottleDown(false);
+  }
+  if (dLim <= 0 && thDown) { thDown = false; applyThrottleDown(false); }
+
+  // upload limit (disconnects peers — also briefly affects downloads)
+  if (!thUp) {
+    emaUp = 0.8 * emaUp + 0.2 * client.uploadSpeed;
+    if (uLim > 0 && emaUp > uLim && now - lastUpOff >= upOffMs) {
+      const duty = clamp(uLim / emaUp, 0.05, 0.95);
+      upOffMs = clamp(900 * (1 - duty) / duty, 200, 3000);
+      thUp = true; thUpAt = now;
+      applyThrottleUp();
+    }
+  } else if (now - thUpAt >= 900) {
+    thUp = false; lastUpOff = now;
+  }
+  if (uLim <= 0 && thUp) { thUp = false; lastUpOff = now; }
+}
+
 // ---------- watch folder ----------
 
 function rescanWatchFolder() {
@@ -323,7 +394,7 @@ app.whenReady().then(async () => {
   fs.mkdirSync(userDataDir, { recursive: true });
   stateFile = path.join(userDataDir, 'state.json');
   settingsFile = path.join(userDataDir, 'settings.json');
-  settings = { downloadDir: null, watchFolder: '', maxConns: 55, ...loadJSON(settingsFile, {}) };
+  settings = { ...settings, ...loadJSON(settingsFile, {}) };
   fs.mkdirSync(downloadDir(), { recursive: true });
 
   ipcMain.handle('add-magnet', (_e, uri) => addTorrent(uri));
@@ -367,6 +438,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('open-folder', () => shell.openPath(downloadDir()));
   ipcMain.handle('copy', (_e, text) => clipboard.writeText(text));
+  ipcMain.handle('open-url', (_e, url) => shell.openExternal(url));
   ipcMain.handle('seed', async (_e, kind) => {
     const c = await getClient();
     let input;
@@ -433,6 +505,7 @@ app.whenReady().then(async () => {
 
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);
+  setInterval(throttleTick, 500);
 
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

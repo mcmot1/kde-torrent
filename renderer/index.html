@@ -10,6 +10,7 @@
   <header>
     <div class="title-row">
       <h1>⬇ KDE Torrent</h1>
+      <span id="appVersion" class="version"></span>
       <div class="filters" id="filters">
         <button data-f="all" class="active">Все</button>
         <button data-f="active">Активные</button>
@@ -42,6 +43,14 @@
       <div class="setting">
         <label>Макс. соединений (нужен перезапуск)</label>
         <input id="setMaxConns" type="number" min="1" max="500" />
+      </div>
+      <div class="setting">
+        <label>Лимит загрузки, КБ/с (0 — без лимита)</label>
+        <input id="setDownLimit" type="number" min="0" max="100000" />
+      </div>
+      <div class="setting">
+        <label>Лимит отдачи, КБ/с (0 — без лимита)</label>
+        <input id="setUpLimit" type="number" min="0" max="100000" />
       </div>
       <div class="setting">
         <label>Репозиторий обновлений (owner/repo на GitHub)</label>
@@ -77,6 +86,9 @@
       <div class="modal-head">
         <h2 id="aboutTitle">KDE Torrent</h2>
         <button id="aboutClose">✕</button>
+      </div>
+      <div class="modal-sub">
+        <a href="#" id="ghLink">github.com/mcmot1/kde-torrent</a>
       </div>
       <div id="aboutContent" class="modal-content"></div>
       <div class="modal-foot">

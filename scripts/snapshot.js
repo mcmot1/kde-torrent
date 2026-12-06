@@ -6,7 +6,7 @@ const pkg = require('../package.json');
 
 const root = path.join(__dirname, '..');
 const versionsDir = path.join(root, 'versions');
-const INCLUDE = ['main.js', 'preload.js', 'launch.js', 'package.json', 'CHANGELOG.md', 'renderer', 'assets', 'scripts'];
+const INCLUDE = ['main.js', 'preload.js', 'launch.js', 'package.json', 'CHANGELOG.md', 'README.md', 'LICENSE', '.gitignore', 'renderer', 'assets', 'scripts', 'docs'];
 
 function copy(src, dst) {
   const stat = fs.statSync(src);

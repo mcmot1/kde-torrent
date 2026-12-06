@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   streamUrl: (hash, index) => ipcRenderer.invoke('stream-url', { hash, index }),
   openFolder: () => ipcRenderer.invoke('open-folder'),
   copy: (text) => ipcRenderer.invoke('copy', text),
+  openUrl: (url) => ipcRenderer.invoke('open-url', url),
   seed: (kind) => ipcRenderer.invoke('seed', kind),
   settingsGet: () => ipcRenderer.invoke('settings-get'),
   settingsSet: (patch) => ipcRenderer.invoke('settings-set', patch),

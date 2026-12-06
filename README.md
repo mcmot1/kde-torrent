@@ -22,6 +22,7 @@
 - Watch‑папка: автоматическое добавление новых `.torrent` файлов
 - Системный трей, уведомления о завершении, прогресс в панели задач
 - Сохранение торрентов и размера окна между запусками
+- Ограничение скорости загрузки и отдачи (КБ/с)
 - Автоматическая проверка обновлений (GitHub Releases)
 
 ## Установка
@@ -69,6 +70,7 @@ Desktop torrent client for Windows built on **Electron + WebTorrent**. Russian-l
 - Watch folder: automatically adds new .torrent files
 - System tray, completion notifications, taskbar progress
 - Torrents and window size persist between launches
+- Download and upload speed limits (KB/s)
 - Automatic update checks via GitHub Releases
 
 ### Installation

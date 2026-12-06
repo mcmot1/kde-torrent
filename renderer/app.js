@@ -167,6 +167,10 @@ $('#seedBtn').onclick = async () => {
   } else if (res.error !== 'cancelled') log('Ошибка: ' + res.error);
 };
 
+window.api.about().then((info) => {
+  $('#appVersion').textContent = 'v' + info.version;
+});
+
 // ---------- about ----------
 $('#aboutBtn').onclick = async () => {
   const info = await window.api.about();
@@ -176,6 +180,10 @@ $('#aboutBtn').onclick = async () => {
 };
 $('#aboutClose').onclick = () => $('#aboutModal').classList.add('hidden');
 $('#aboutModal').onclick = (e) => { if (e.target.id === 'aboutModal') $('#aboutModal').classList.add('hidden'); };
+$('#ghLink').onclick = (e) => {
+  e.preventDefault();
+  window.api.openUrl('https://github.com/mcmot1/kde-torrent');
+};
 
 $('#checkUpdatesBtn').onclick = async () => {
   const btn = $('#checkUpdatesBtn');
@@ -223,6 +231,8 @@ $('#saveSettingsBtn').onclick = async () => {
     downloadDir: $('#setDownloadDir').value.trim() || null,
     watchFolder: $('#setWatchFolder').value.trim(),
     maxConns: Number($('#setMaxConns').value) || 55,
+    downLimit: Number($('#setDownLimit').value) || 0,
+    upLimit: Number($('#setUpLimit').value) || 0,
     updateRepo: $('#setUpdateRepo').value.trim(),
   };
   await window.api.settingsSet(patch);
@@ -232,6 +242,8 @@ window.api.settingsGet().then((s) => {
   $('#setDownloadDir').value = s.downloadDir || '';
   $('#setWatchFolder').value = s.watchFolder || '';
   $('#setMaxConns').value = s.maxConns || 55;
+  $('#setDownLimit').value = s.downLimit || 0;
+  $('#setUpLimit').value = s.upLimit || 0;
   $('#setUpdateRepo').value = s.updateRepo || '';
 });
 
