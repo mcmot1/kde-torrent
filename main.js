@@ -169,7 +169,17 @@ async function getClient() {
 }
 
 function send(channel, data) {
+  if (channel === 'log') appLog(String(data));
   if (win && !win.isDestroyed()) win.webContents.send(channel, data);
+}
+
+// persistent diagnostics: every log message also goes to app.log in userData
+let appLogFile = null;
+function appLog(msg) {
+  try {
+    if (!appLogFile) appLogFile = path.join(app.getPath('userData'), 'app.log');
+    fs.appendFileSync(appLogFile, '[' + new Date().toISOString() + '] ' + msg + '\n');
+  } catch { /* ignore */ }
 }
 
 function serialize(t) {
@@ -212,8 +222,10 @@ async function addTorrent(source) {
     }
   }
   return new Promise((resolve) => {
+    let done = false;
+    const finish = (res) => { if (!done) { done = true; resolve(res); } };
     let t;
-    try { t = c.add(input, { path: downloadDir() }); } catch (e) { return resolve({ ok: false, error: e.message }); }
+    try { t = c.add(input, { path: downloadDir() }); } catch (e) { return finish({ ok: false, error: e.message }); }
     t.on('metadata', () => { applySelections(t); send('torrents', listTorrents()); saveState(); });
     t.on('done', () => {
       send('torrents', listTorrents());
@@ -222,9 +234,12 @@ async function addTorrent(source) {
         try { new Notification({ title: 'Загрузка завершена', body: t.name }).show(); } catch { /* ignore */ }
       }
     });
-    t.on('error', (e) => send('log', 'Ошибка торрента: ' + e.message));
-    t.on('ready', () => resolve({ ok: true, infoHash: t.infoHash }));
-    setTimeout(() => resolve({ ok: true, infoHash: t.infoHash }), 15000);
+    t.on('error', (e) => {
+      send('log', 'Ошибка торрента: ' + e.message);
+      finish({ ok: false, error: e.message });
+    });
+    t.on('ready', () => finish({ ok: true, infoHash: t.infoHash }));
+    setTimeout(() => finish({ ok: false, error: 'Таймаут ожидания торрента' }), 15000);
   });
 }
 
@@ -412,11 +427,16 @@ app.whenReady().then(async () => {
     return listTorrents();
   });
   ipcMain.handle('stats', () => {
-    if (win && !win.isDestroyed()) win.setProgressBar(aggregateProgress());
-    const g = client
-      ? { downSpeed: client.downloadSpeed, upSpeed: client.uploadSpeed }
-      : { downSpeed: 0, upSpeed: 0 };
-    return { torrents: listTorrents(), global: g };
+    try {
+      if (win && !win.isDestroyed()) win.setProgressBar(aggregateProgress());
+      const g = client
+        ? { downSpeed: client.downloadSpeed, upSpeed: client.uploadSpeed }
+        : { downSpeed: 0, upSpeed: 0 };
+      return { torrents: listTorrents(), global: g };
+    } catch (e) {
+      appLog('stats error: ' + ((e && e.stack) || e));
+      return { torrents: [], global: { downSpeed: 0, upSpeed: 0 } };
+    }
   });
   ipcMain.handle('play', (_e, { hash, index }) => openPlayer(hash, index));
   ipcMain.handle('stream-url', (_e, { hash, index }) => {
@@ -497,8 +517,8 @@ app.whenReady().then(async () => {
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);
 
-  // diagnostics: --addtest adds torrents from F:\Фильмы\torrent and logs to addtest.log
-  if (process.argv.includes('--addtest')) {
+  // diagnostics: env KDE_ADDTEST=1 (or --addtest) adds torrents from F:\Фильмы\torrent and logs to addtest.log
+  if (process.env.KDE_ADDTEST === '1' || process.argv.includes('--addtest')) {
     const logFile = path.join(userDataDir, 'addtest.log');
     const alog = (s) => { try { fs.appendFileSync(logFile, '[' + new Date().toISOString() + '] ' + s + '\n'); } catch { /* ignore */ } };
     alog('ADDTEST START');
