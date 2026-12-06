@@ -1,0 +1,10 @@
+{
+  "name": "kde-torrent",
+  "version": "0.4.8",
+  "description": "Desktop torrent client (Electron + WebTorrent)",
+  "main": "main.js",
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "webtorrent": "^3.0.21"
+  }
+}

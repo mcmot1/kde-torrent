@@ -1,0 +1,565 @@
+// Main process: Electron window + WebTorrent engine + IPC API
+// Features: streaming player server, tray/notifications, selective files,
+// pause/resume, persistence, settings, watch folder, torrent seeding.
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Tray, Menu, Notification, nativeImage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const http = require('http');
+
+const MEDIA_EXT = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'mpg', 'mpeg', 'mp3', 'flac', 'ogg', 'wav', 'm4a', 'm4b'];
+const MIME = {
+  mp4: 'video/mp4', mkv: 'video/x-matroska', webm: 'video/webm', avi: 'video/x-msvideo',
+  mov: 'video/quicktime', mpg: 'video/mpeg', mpeg: 'video/mpeg', mp3: 'audio/mpeg',
+  flac: 'audio/flac', ogg: 'audio/ogg', wav: 'audio/wav', m4a: 'audio/mp4', m4b: 'audio/mp4',
+};
+
+const ICON = path.join(__dirname, 'assets', 'icon.png');
+const startedAt = Date.now();
+
+// ---------- crash guard: log fatal errors instead of silently dying ----------
+let crashLogFile = null;
+function logCrash(kind, e) {
+  const line = '[' + new Date().toISOString() + '] ' + kind + ': ' + ((e && e.stack) || e) + '\n';
+  try {
+    if (!crashLogFile) crashLogFile = path.join(app.getPath('userData'), 'crash.log');
+    fs.appendFileSync(crashLogFile, line);
+  } catch { /* userData not ready yet */ }
+  try { send('log', 'Внутренняя ошибка: ' + ((e && e.message) || e)); } catch { /* ignore */ }
+}
+process.on('uncaughtException', (e) => logCrash('uncaughtException', e));
+process.on('unhandledRejection', (e) => logCrash('unhandledRejection', e));
+
+// fs-native-extensions ships a native .node binding that HARD-crashes under
+// Electron's Node ABI (exit 127, not a catchable JS error). WebTorrent pulls it
+// via random-access-file, which already has safe fallbacks when the module is
+// absent. So we pre-seed the require cache with a pure-JS stub before
+// WebTorrent is imported — locking/trim/sparse become harmless no-ops.
+try {
+  const fsextPath = require.resolve('fs-native-extensions');
+  require.cache[fsextPath] = {
+    id: fsextPath, filename: fsextPath, loaded: true,
+    exports: {
+      tryLock: () => true,
+      waitForLock: () => Promise.resolve(),
+      waitForLockSync: () => {},
+      tryDowngradeLock: () => true,
+      waitForDowngradeLock: () => Promise.resolve(),
+      waitForDowngradeLockSync: () => {},
+      tryUpgradeLock: () => true,
+      waitForUpgradeLock: () => Promise.resolve(),
+      waitForUpgradeLockSync: () => {},
+      unlock: () => {},
+      trim: () => Promise.resolve(),
+      trimSync: () => {},
+      sparse: () => Promise.resolve(),
+      sparseSync: () => {},
+      swap: () => Promise.resolve(),
+      swapSync: () => {},
+      getAttr: () => Promise.reject(new Error('xattr not supported')),
+      getAttrSync: () => { throw new Error('xattr not supported'); },
+      setAttr: () => Promise.resolve(),
+      setAttrSync: () => {},
+      removeAttr: () => Promise.resolve(),
+      removeAttrSync: () => {},
+      listAttrs: () => Promise.resolve([]),
+      listAttrsSync: () => [],
+    },
+  };
+} catch { /* fs-native-extensions not installed — nothing to stub */ }
+
+let client = null;
+let win = null;
+let tray = null;
+let playerWin = null;
+let streamServer = null;
+let streamPort = null;
+let isQuitting = false;
+
+let userDataDir = null;
+let settings = {
+  downloadDir: null, watchFolder: '', maxConns: 55,
+  updateRepo: 'mcmot1/kde-torrent', downLimit: 0, upLimit: 0,
+};
+let stateFile = null;
+let settingsFile = null;
+
+let autoUpdater = null;
+try { autoUpdater = require('electron-updater').autoUpdater; } catch { /* module missing */ }
+
+// ---------- auto updates (GitHub releases provider) ----------
+
+function updateRepo() {
+  const r = (settings.updateRepo || '').trim();
+  return r.includes('/') ? r : null;
+}
+
+function configureUpdater() {
+  const repo = updateRepo();
+  if (!autoUpdater || !app.isPackaged || !repo) return false;
+  const [owner, name] = repo.split('/');
+  autoUpdater.setFeedURL({ provider: 'github', owner, repo: name });
+  autoUpdater.autoDownload = true;
+  return true;
+}
+
+function setupUpdates() {
+  if (!configureUpdater()) return;
+  autoUpdater.on('update-available', (info) => {
+    send('log', 'Найдено обновление v' + info.version + ', скачиваю…');
+    try {
+      new Notification({ title: 'KDE Torrent', body: 'Скачивается обновление до версии ' + info.version }).show();
+    } catch { /* ignore */ }
+  });
+  autoUpdater.on('download-progress', (p) => {
+    send('log', 'Скачивание обновления: ' + Math.round(p.percent) + '%');
+  });
+  autoUpdater.on('update-not-available', () => send('log', 'Обновлений нет — у вас последняя версия'));
+  autoUpdater.on('update-downloaded', async () => {
+    const r = await dialog.showMessageBox(win, {
+      type: 'info', title: 'Обновление KDE Torrent',
+      message: 'Обновление скачано. Перезапустить и установить сейчас?',
+      buttons: ['Перезапустить', 'Позже'],
+    });
+    if (r.response === 0) autoUpdater.quitAndInstall();
+  });
+  autoUpdater.on('error', (e) => send('log', 'Ошибка обновления: ' + e.message));
+  setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 5000);
+}
+
+const pausedSet = new Set();           // infoHashes paused by user
+const deselectedMap = new Map();       // infoHash -> Set(fileIndex)
+let watchKnown = new Set();            // watch folder files already seen
+let watchTimer = null;
+
+// ---------- settings & state ----------
+
+function loadJSON(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+function saveJSON(file, data) {
+  try { fs.writeFileSync(file, JSON.stringify(data, null, 2)); } catch { /* ignore */ }
+}
+function downloadDir() {
+  return settings.downloadDir || path.join(os.homedir(), 'Downloads', 'kde_torrent');
+}
+function deselected(hash) {
+  if (!deselectedMap.has(hash)) deselectedMap.set(hash, new Set());
+  return deselectedMap.get(hash);
+}
+function saveState() {
+  if (!client || !stateFile) return;
+  saveJSON(stateFile, { magnets: client.torrents.map((t) => t.magnetURI).filter(Boolean) });
+}
+
+// ---------- webtorrent ----------
+
+async function getClient() {
+  if (client) return client;
+  const mod = await import('webtorrent');
+  const WebTorrent = mod.default || mod;
+  client = new WebTorrent({
+    maxConns: settings.maxConns || 55,
+    downloadLimit: (settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1,
+    uploadLimit: (settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1,
+  });
+  client.on('error', (e) => send('log', 'Ошибка клиента: ' + e.message));
+  startStreamServer();
+  return client;
+}
+
+function send(channel, data) {
+  if (channel === 'log') appLog(String(data));
+  if (win && !win.isDestroyed()) win.webContents.send(channel, data);
+}
+
+// persistent diagnostics: every log message also goes to app.log in userData
+let appLogFile = null;
+function appLog(msg) {
+  try {
+    if (!appLogFile) appLogFile = path.join(app.getPath('userData'), 'app.log');
+    fs.appendFileSync(appLogFile, '[' + new Date().toISOString() + '] ' + msg + '\n');
+  } catch { /* ignore */ }
+}
+appLog('MAIN START');
+
+function serialize(t) {
+  const des = deselected(t.infoHash);
+  return {
+    infoHash: t.infoHash,
+    name: t.name || 'Получение метаданных…',
+    magnetURI: t.magnetURI,
+    length: t.length || 0,
+    downloaded: t.downloaded,
+    uploaded: t.uploaded,
+    progress: t.progress,
+    downloadSpeed: t.downloadSpeed,
+    uploadSpeed: t.uploadSpeed,
+    numPeers: t.numPeers,
+    paused: pausedSet.has(t.infoHash),
+    done: t.done,
+    files: (t.files || []).map((f, i) => ({
+      index: i, name: f.name, length: f.length, path: f.path,
+      selected: !des.has(i) && !pausedSet.has(t.infoHash),
+      playable: MEDIA_EXT.includes((f.name.split('.').pop() || '').toLowerCase()),
+    })),
+  };
+}
+function listTorrents() { return client ? client.torrents.map(serialize) : []; }
+
+async function addTorrent(source) {
+  const c = await getClient();
+  let existing = null;
+  try { existing = c.get(source); } catch { /* not found */ }
+  if (existing) return { ok: true, infoHash: existing.infoHash, dup: true };
+  // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
+  // Convert a .torrent file path into its raw bytes.
+  let input = source;
+  if (typeof source === 'string' && !source.startsWith('magnet:')) {
+    try {
+      input = fs.readFileSync(source);
+    } catch {
+      return { ok: false, error: 'Не удалось прочитать файл: ' + source };
+    }
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (res) => { if (!done) { done = true; resolve(res); } };
+    let t;
+    try { t = c.add(input, { path: downloadDir() }); } catch (e) { return finish({ ok: false, error: e.message }); }
+    t.on('metadata', () => { applySelections(t); send('torrents', listTorrents()); saveState(); });
+    t.on('done', () => {
+      send('torrents', listTorrents());
+      saveState();
+      if (Date.now() - startedAt > 60000) {
+        try { new Notification({ title: 'Загрузка завершена', body: t.name }).show(); } catch { /* ignore */ }
+      }
+    });
+    t.on('error', (e) => {
+      send('log', 'Ошибка торрента: ' + e.message);
+      finish({ ok: false, error: e.message });
+    });
+    t.on('ready', () => finish({ ok: true, infoHash: t.infoHash }));
+    setTimeout(() => finish({ ok: false, error: 'Таймаут ожидания торрента' }), 15000);
+  });
+}
+
+// Re-apply paused / deselected state when metadata becomes available
+function applySelections(t) {
+  if (!t.files || !t.files.length) return;
+  const des = deselected(t.infoHash);
+  if (pausedSet.has(t.infoHash)) {
+    t.files.forEach((f) => f.deselect());
+  } else {
+    t.files.forEach((f, i) => { if (des.has(i)) f.deselect(); else f.select(); });
+  }
+}
+
+function setPaused(hash, paused) {
+  const t = client && client.get(hash);
+  if (paused) pausedSet.add(hash); else pausedSet.delete(hash);
+  if (t) applySelections(t);
+  return listTorrents();
+}
+
+// ---------- streaming server for the built-in player ----------
+
+function startStreamServer() {
+  if (streamServer) return;
+  streamServer = http.createServer((req, res) => {
+    const m = req.url.match(/^\/stream\/([a-f0-9]+)\/(\d+)/i);
+    if (!m) { res.statusCode = 404; return res.end(); }
+    const t = client && client.get(m[1]);
+    const f = t && t.files && t.files[Number(m[2])];
+    if (!f) { res.statusCode = 404; return res.end(); }
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    const type = MIME[ext] || 'application/octet-stream';
+    let start = 0, end = f.length - 1, status = 200;
+    const range = req.headers.range && req.headers.range.match(/^bytes=(\d+)-(\d*)$/);
+    if (range) {
+      start = Number(range[1]);
+      if (range[2] !== '') end = Math.min(Number(range[2]), f.length - 1);
+      status = 206;
+    }
+    res.writeHead(status, {
+      'Content-Type': type,
+      'Content-Length': end - start + 1,
+      'Accept-Ranges': 'bytes',
+      ...(status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${f.length}` } : {}),
+    });
+    if (req.method === 'HEAD') return res.end();
+    f.createReadStream({ start, end }).pipe(res);
+  });
+  streamServer.listen(0, '127.0.0.1', () => { streamPort = streamServer.address().port; });
+}
+
+function openPlayer(hash, index) {
+  const t = client && client.get(hash);
+  const f = t && t.files && t.files[index];
+  if (!f) return { ok: false, error: 'Файл не найден' };
+  if (playerWin && !playerWin.isDestroyed()) playerWin.close();
+  playerWin = new BrowserWindow({
+    width: 960, height: 640, backgroundColor: '#000', title: f.name,
+    icon: nativeImage.createFromPath(ICON),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true },
+  });
+  const q = new URLSearchParams({ hash, index: String(index), name: f.name });
+  playerWin.loadFile(path.join(__dirname, 'renderer', 'player.html'), { search: q.toString() });
+  return { ok: true };
+}
+
+// ---------- tray / window ----------
+
+function aggregateProgress() {
+  if (!client || !client.torrents.length) return -1;
+  const active = client.torrents.filter((t) => !t.done && !pausedSet.has(t.infoHash) && t.progress > 0);
+  if (!active.length) return -1;
+  return active.reduce((s, t) => s + t.progress, 0) / active.length;
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.setToolTip('KDE Torrent');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Показать', click: () => win && win.show() },
+    { label: 'Выход', click: () => { isQuitting = true; app.quit(); } },
+  ]));
+  tray.on('click', () => { if (win) win.isVisible() ? win.hide() : win.show(); });
+}
+
+function createWindow() {
+  // restore previous window position and size
+  let ws = null;
+  try { ws = JSON.parse(fs.readFileSync(path.join(userDataDir, 'window-state.json'), 'utf8')); } catch { /* first run */ }
+  win = new BrowserWindow({
+    width: (ws && ws.width) || 1100,
+    height: (ws && ws.height) || 720,
+    x: ws && Number.isInteger(ws.x) ? ws.x : undefined,
+    y: ws && Number.isInteger(ws.y) ? ws.y : undefined,
+    minWidth: 900, minHeight: 600,
+    backgroundColor: '#12141a', title: 'KDE Torrent',
+    autoHideMenuBar: true, // hide the default English menu (shows on Alt if needed)
+    icon: nativeImage.createFromPath(ICON),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // persist window bounds (debounced)
+  let saveTimer = null;
+  const saveBounds = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try {
+        fs.writeFileSync(path.join(userDataDir, 'window-state.json'), JSON.stringify(win.getBounds()));
+      } catch { /* ignore */ }
+    }, 500);
+  };
+  win.on('resize', saveBounds);
+  win.on('move', saveBounds);
+  win.on('close', (e) => {
+    if (!isQuitting) { e.preventDefault(); win.hide(); } // close -> tray
+  });
+  if (process.argv.includes('--selftest')) {
+    win.webContents.on('did-finish-load', () => {
+      try {
+        fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.log'), 'SELFTEST_OK ' + new Date().toISOString());
+        win.webContents.capturePage().then((img) => {
+          try { fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.png'), img.toPNG()); } catch { /* ignore */ }
+          setTimeout(() => { isQuitting = true; app.quit(); }, 1500);
+        });
+      } catch { /* ignore */ }
+    });
+  }
+}
+
+// ---------- watch folder ----------
+
+function rescanWatchFolder() {
+  if (!settings.watchFolder) return;
+  let files;
+  try {
+    files = fs.readdirSync(settings.watchFolder).filter((n) => n.toLowerCase().endsWith('.torrent'));
+  } catch { return; }
+  const full = files.map((n) => path.join(settings.watchFolder, n));
+  const fresh = full.filter((p) => !watchKnown.has(p));
+  if (!watchKnown.size) { watchKnown = new Set(full); return; } // first scan: mark known, don't add
+  fresh.forEach((p) => { watchKnown.add(p); addTorrent(p); });
+}
+
+// ---------- IPC & startup ----------
+
+app.whenReady().then(async () => {
+  appLog('READY');
+  userDataDir = app.getPath('userData');
+  fs.mkdirSync(userDataDir, { recursive: true });
+  stateFile = path.join(userDataDir, 'state.json');
+  settingsFile = path.join(userDataDir, 'settings.json');
+  settings = { ...settings, ...loadJSON(settingsFile, {}) };
+  fs.mkdirSync(downloadDir(), { recursive: true });
+
+  ipcMain.handle('add-magnet', (_e, uri) => addTorrent(uri));
+  ipcMain.handle('add-buffer', (_e, buf) => addTorrent(Buffer.from(buf)));
+  ipcMain.handle('add-file', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      filters: [{ name: 'Torrent files', extensions: ['torrent'] }], properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return { ok: false, error: 'cancelled' };
+    return addTorrent(res.filePaths[0]);
+  });
+  ipcMain.handle('pause', (_e, hash) => setPaused(hash, true));
+  ipcMain.handle('resume', (_e, hash) => setPaused(hash, false));
+  ipcMain.handle('remove', async (_e, hash) => {
+    const c = await getClient();
+    if (c.get(hash)) await new Promise((r) => c.remove(hash, r));
+    pausedSet.delete(hash); deselectedMap.delete(hash);
+    saveState();
+    return listTorrents();
+  });
+  ipcMain.handle('set-file', (_e, { hash, index, selected }) => {
+    const t = client && client.get(hash);
+    if (t && t.files && t.files[index]) {
+      const des = deselected(hash);
+      if (selected) { des.delete(index); t.files[index].select(); }
+      else { des.add(index); t.files[index].deselect(); }
+    }
+    return listTorrents();
+  });
+  ipcMain.handle('stats', () => {
+    try {
+      if (win && !win.isDestroyed()) win.setProgressBar(aggregateProgress());
+      const g = client
+        ? { downSpeed: client.downloadSpeed, upSpeed: client.uploadSpeed }
+        : { downSpeed: 0, upSpeed: 0 };
+      return { torrents: listTorrents(), global: g };
+    } catch (e) {
+      appLog('stats error: ' + ((e && e.stack) || e));
+      return { torrents: [], global: { downSpeed: 0, upSpeed: 0 } };
+    }
+  });
+  ipcMain.handle('play', (_e, { hash, index }) => openPlayer(hash, index));
+  ipcMain.handle('stream-url', (_e, { hash, index }) => {
+    if (!streamPort) return null;
+    return `http://127.0.0.1:${streamPort}/stream/${hash}/${index}`;
+  });
+  ipcMain.handle('open-folder', () => shell.openPath(downloadDir()));
+  ipcMain.handle('copy', (_e, text) => clipboard.writeText(text));
+  ipcMain.handle('open-url', (_e, url) => shell.openExternal(url));
+  ipcMain.handle('seed', async (_e, kind) => {
+    const c = await getClient();
+    let input;
+    if (kind === 'folder') {
+      const res = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+      if (res.canceled || !res.filePaths[0]) return { ok: false, error: 'cancelled' };
+      const root = res.filePaths[0];
+      const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
+        d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]);
+      input = walk(root);
+      if (!input.length) return { ok: false, error: 'Папка пуста' };
+    } else {
+      const res = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
+      if (res.canceled || !res.filePaths.length) return { ok: false, error: 'cancelled' };
+      input = res.filePaths.length === 1 ? res.filePaths[0] : res.filePaths;
+    }
+    return new Promise((resolve) => {
+      c.seed(input, (t) => {
+        pausedSet.add(t.infoHash); // seeds don't "download"
+        saveState();
+        resolve({ ok: true, magnetURI: t.magnetURI, name: t.name });
+      });
+    });
+  });
+  ipcMain.handle('settings-get', () => ({ ...settings, downloadDir: downloadDir() }));
+  ipcMain.handle('settings-set', (_e, patch) => {
+    settings = { ...settings, ...patch };
+    saveJSON(settingsFile, settings);
+    if (settings.downloadDir) fs.mkdirSync(downloadDir(), { recursive: true });
+    if (client) {
+      client.setDownloadLimit((settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1);
+      client.setUploadLimit((settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1);
+    }
+    return { ...settings, downloadDir: downloadDir() };
+  });
+  ipcMain.handle('browse-dir', async () => {
+    const res = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+    return res.canceled ? null : res.filePaths[0];
+  });
+  ipcMain.handle('about', () => {
+    let changelog = '';
+    try { changelog = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch { /* ignore */ }
+    return { version: require('./package.json').version, changelog };
+  });
+  ipcMain.handle('check-updates', async () => {
+    if (!autoUpdater) return { ok: false, error: 'Модуль обновлений недоступен' };
+    if (!app.isPackaged) return { ok: false, error: 'Проверка обновлений работает только в установленной версии' };
+    if (!updateRepo()) return { ok: false, error: 'Укажите репозиторий обновлений в настройках (owner/repo на GitHub)' };
+    try {
+      configureUpdater();
+      const res = await autoUpdater.checkForUpdates();
+      if (res && res.updateInfo && res.updateInfo.version !== require('./package.json').version) {
+        return { ok: true, version: res.updateInfo.version };
+      }
+      return { ok: true, version: null };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  createWindow();
+  appLog('WINDOW OK');
+  createTray();
+  appLog('TRAY OK');
+  setupUpdates();
+  appLog('UPDATES OK');
+
+  // restore torrents from previous session
+  const saved = loadJSON(stateFile, { magnets: [] });
+  for (const m of saved.magnets || []) addTorrent(m).catch(() => {});
+
+  // watch folder scan
+  watchTimer = setInterval(rescanWatchFolder, 15000);
+
+  // diagnostics: env KDE_ADDTEST=1 (or --addtest) adds torrents from F:\Фильмы\torrent and logs to addtest.log
+  if (process.env.KDE_ADDTEST === '1' || process.argv.includes('--addtest')) {
+    const logFile = path.join(userDataDir, 'addtest.log');
+    const alog = (s) => { try { fs.appendFileSync(logFile, '[' + new Date().toISOString() + '] ' + s + '\n'); } catch { /* ignore */ } };
+    alog('ADDTEST START');
+    (async () => {
+      try {
+        alog('step: import webtorrent…');
+        const mod = await import('webtorrent');
+        alog('step: import OK');
+        const WebTorrent = mod.default || mod;
+        const c = new WebTorrent({ maxConns: 55 });
+        alog('step: client created');
+        const dir = 'F:\\Фильмы\\torrent';
+        const files = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.torrent'));
+        alog('files found: ' + files.length);
+        const buf = fs.readFileSync(path.join(dir, files[0]));
+        alog('step: read file OK (' + buf.length + ' bytes)');
+        const t = c.add(buf, { path: downloadDir() });
+        alog('step: client.add returned');
+        t.on('metadata', () => alog('METADATA: ' + t.name));
+        t.on('ready', () => alog('READY'));
+        t.on('error', (e) => alog('TORRENT ERROR: ' + e.message));
+      } catch (e) { alog('ADDTEST ERROR: ' + ((e && e.stack) || e)); }
+    })();
+    setInterval(() => alog('ALIVE ' + Math.round(process.uptime()) + 's'), 5000);
+    setTimeout(() => { alog('ADDTEST END'); isQuitting = true; app.quit(); }, 60000);
+  }
+
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('before-quit', () => { isQuitting = true; });
+app.on('window-all-closed', async () => {
+  if (isQuitting) {
+    if (watchTimer) clearInterval(watchTimer);
+    if (streamServer) streamServer.close();
+    if (client) await new Promise((r) => client.destroy(r));
+    app.quit();
+  }
+});

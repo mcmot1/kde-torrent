@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'" />
+  <title>KDE Torrent</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <div class="title-row">
+      <h1>⬇ KDE Torrent</h1>
+      <span id="appVersion" class="version"></span>
+      <div class="filters" id="filters">
+        <button data-f="all" class="active">Все</button>
+        <button data-f="active">Активные</button>
+        <button data-f="paused">Пауза</button>
+        <button data-f="done">Скачано</button>
+      </div>
+      <input id="search" type="text" placeholder="Поиск… (/)" />
+      <button id="aboutBtn" title="О программе">ⓘ</button>
+      <button id="settingsBtn" title="Настройки">⚙</button>
+    </div>
+    <div class="add-row">
+      <input id="magnet" type="text" placeholder="Вставьте magnet-ссылку или перетащите .torrent файл в окно… (Ctrl+L)" />
+      <button id="addMagnetBtn" class="primary">Добавить</button>
+      <button id="addFileBtn">.torrent файл</button>
+      <button id="seedBtn" title="Создать торрент и раздавать">Раздать</button>
+      <button id="openFolderBtn" title="Открыть папку загрузок">📁</button>
+    </div>
+    <div id="log" class="log"></div>
+    <div id="settingsPanel" class="settings-panel hidden">
+      <div class="setting">
+        <label>Папка загрузки</label>
+        <input id="setDownloadDir" type="text" />
+        <button id="browseDownloadDir">Обзор…</button>
+      </div>
+      <div class="setting">
+        <label>Watch-папка (автодобавление .torrent)</label>
+        <input id="setWatchFolder" type="text" />
+        <button id="browseWatchFolder">Обзор…</button>
+      </div>
+      <div class="setting">
+        <label>Макс. соединений (нужен перезапуск)</label>
+        <input id="setMaxConns" type="number" min="1" max="500" />
+      </div>
+      <div class="setting">
+        <label>Лимит загрузки, КБ/с (0 — без лимита)</label>
+        <input id="setDownLimit" type="number" min="0" max="100000" />
+      </div>
+      <div class="setting">
+        <label>Лимит отдачи, КБ/с (0 — без лимита)</label>
+        <input id="setUpLimit" type="number" min="0" max="100000" />
+      </div>
+      <div class="setting">
+        <label>Репозиторий обновлений (owner/repo на GitHub)</label>
+        <input id="setUpdateRepo" type="text" placeholder="например: denuser/kde-torrent" />
+      </div>
+      <button id="saveSettingsBtn" class="primary">Сохранить</button>
+    </div>
+  </header>
+
+  <main>
+    <table id="torrentTable">
+      <thead id="thead">
+        <tr>
+          <th data-k="name">Имя</th><th data-k="length">Размер</th><th data-k="progress">Прогресс</th>
+          <th data-k="downloadSpeed">↓ Скорость</th><th data-k="uploadSpeed">↑ Скорость</th>
+          <th data-k="numPeers">Пиры</th><th data-k="status">Статус</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="torrentList"></tbody>
+    </table>
+    <div id="empty" class="empty">Нет торрентов. Добавьте magnet-ссылку или перетащите .torrent файл в окно.</div>
+  </main>
+
+  <footer>
+    <div class="graph-wrap">
+      <canvas id="graph" width="800" height="56"></canvas>
+      <div class="graph-legend">
+        <span class="lg-down">↓ загрузка</span>
+        <span class="lg-up">↑ отдача</span>
+      </div>
+    </div>
+    <div id="globalStats" class="global-stats"></div>
+  </footer>
+
+  <div id="dropOverlay" class="drop-overlay hidden">Отпустите, чтобы добавить торрент</div>
+
+  <div id="aboutModal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="aboutTitle">KDE Torrent</h2>
+        <button id="aboutClose">✕</button>
+      </div>
+      <div class="modal-sub">
+        <a href="#" id="ghLink">github.com/mcmot1/kde-torrent</a>
+      </div>
+      <div id="aboutContent" class="modal-content"></div>
+      <div class="modal-foot">
+        <button id="checkUpdatesBtn">Проверить обновления</button>
+        <span id="updateStatus"></span>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

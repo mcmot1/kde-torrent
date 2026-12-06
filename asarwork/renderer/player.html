@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src http://localhost:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline'" />
+  <title>Плеер</title>
+  <style>
+    body { margin: 0; background: #000; color: #e6e9ef; font-family: "Segoe UI", system-ui, sans-serif; }
+    .wrap { display: flex; flex-direction: column; height: 100vh; }
+    .name { padding: 10px 14px; font-size: 13px; color: #8a93a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    video, audio { flex: 1; width: 100%; outline: none; }
+    .msg { padding: 12px 14px; font-size: 13px; color: #ffb454; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="name" id="name"></div>
+    <video id="player" controls autoplay style="display:none"></video>
+    <audio id="audioPlayer" controls autoplay style="display:none"></audio>
+    <div class="msg" id="msg">Подготовка потока… (загрузка идёт параллельно, перемотка доступна)</div>
+  </div>
+  <script src="player.js"></script>
+</body>
+</html>

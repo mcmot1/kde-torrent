@@ -181,6 +181,7 @@ function appLog(msg) {
     fs.appendFileSync(appLogFile, '[' + new Date().toISOString() + '] ' + msg + '\n');
   } catch { /* ignore */ }
 }
+appLog('MAIN START');
 
 function serialize(t) {
   const des = deselected(t.infoHash);
@@ -392,6 +393,7 @@ function rescanWatchFolder() {
 // ---------- IPC & startup ----------
 
 app.whenReady().then(async () => {
+  appLog('READY');
   userDataDir = app.getPath('userData');
   fs.mkdirSync(userDataDir, { recursive: true });
   stateFile = path.join(userDataDir, 'state.json');
@@ -507,8 +509,11 @@ app.whenReady().then(async () => {
   });
 
   createWindow();
+  appLog('WINDOW OK');
   createTray();
+  appLog('TRAY OK');
   setupUpdates();
+  appLog('UPDATES OK');
 
   // restore torrents from previous session
   const saved = loadJSON(stateFile, { magnets: [] });
