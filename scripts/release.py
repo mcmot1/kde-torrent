@@ -4,7 +4,9 @@ import sys
 import urllib.request
 
 TOKEN = sys.argv[1]
-OWNER, REPO, TAG = 'mcmot1', 'kde-torrent', 'v0.4.2'
+TAG = sys.argv[2] if len(sys.argv) > 2 else 'v0.4.3'
+VER = TAG.lstrip('v')
+OWNER, REPO = 'mcmot1', 'kde-torrent'
 BUILD_DIR = r'C:\Temp\kdetorrent-dist'
 API = f'https://api.github.com/repos/{OWNER}/{REPO}'
 
@@ -16,16 +18,12 @@ def req(url, method='GET', data=None, ctype='application/json', raw=None):
     body = raw if raw is not None else (json.dumps(data).encode() if data is not None else None)
     return json.load(urllib.request.urlopen(r, body))
 
-body = """## KDE Torrent v0.4.2
+body = f"""## KDE Torrent {TAG}
 
-- Проект опубликован на GitHub: github.com/mcmot1/kde-torrent
-- Автообновление настроено на этот репозиторий
-- Конфигурация публикации для electron-updater (latest.yml)
-
-Полная история в CHANGELOG.md."""
+См. CHANGELOG.md в репозитории — полная история изменений."""
 
 rel = req(API + '/releases', 'POST', {
-    'tag_name': TAG, 'name': 'KDE Torrent v0.4.2',
+    'tag_name': TAG, 'name': f'KDE Torrent {TAG}',
     'body': body, 'draft': False, 'prerelease': False,
 })
 upload_base = rel['upload_url'].split('{')[0]
@@ -33,8 +31,8 @@ print('Release created:', rel['html_url'])
 
 assets = [
     ('latest.yml', 'latest.yml'),
-    ('KDE Torrent Setup 0.4.2.exe', 'KDE Torrent Setup 0.4.2.exe'),
-    ('KDE Torrent Setup 0.4.2.exe.blockmap', 'KDE Torrent Setup 0.4.2.exe.blockmap'),
+    (f'KDE Torrent Setup {VER}.exe', f'KDE Torrent Setup {VER}.exe'),
+    (f'KDE Torrent Setup {VER}.exe.blockmap', f'KDE Torrent Setup {VER}.exe.blockmap'),
 ]
 for fname, aname in assets:
     path = os.path.join(BUILD_DIR, fname)

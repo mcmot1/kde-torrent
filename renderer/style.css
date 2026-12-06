@@ -13,15 +13,18 @@ body {
   font-family: "Segoe UI", system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
 }
 header { padding: 14px 18px; background: var(--panel); border-bottom: 1px solid #262b36; }
-.title-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.title-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 h1 { margin: 0; font-size: 18px; }
 .filters { display: flex; gap: 4px; }
 .filters button { padding: 4px 10px; font-size: 12px; border-radius: 12px; }
 .filters button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 #search { flex: 0 0 180px; }
-.add-row { display: flex; gap: 8px; }
+.add-row { display: flex; gap: 8px; flex-wrap: wrap; }
 input {
   flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid #2c3341;
   background: #0e1116; color: var(--text);
@@ -38,8 +41,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .settings-panel.hidden { display: none; }
 .setting { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .setting label { flex: 0 0 260px; font-size: 12px; color: var(--muted); }
-main { padding: 14px 18px; }
-table { width: 100%; border-collapse: collapse; }
+main { padding: 14px 18px; flex: 1; overflow: auto; }
+table { width: 100%; min-width: 780px; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #262b36; font-size: 13px; }
 th { color: var(--muted); font-weight: 500; cursor: pointer; user-select: none; }
 th.sorted { color: var(--text); }
@@ -57,7 +60,7 @@ tr.files-row td { background: #161a21; padding: 6px 10px; }
 .file-item .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-item .fsize { color: var(--muted); }
 .file-item button { padding: 2px 6px; font-size: 11px; }
-footer { display: flex; align-items: center; gap: 14px; padding: 8px 18px; border-top: 1px solid #262b36; }
+footer { display: flex; align-items: center; gap: 14px; padding: 8px 18px; border-top: 1px solid #262b36; flex-wrap: wrap; }
 #graph { flex: 1; height: 56px; background: #0e1116; border-radius: 6px; }
 .global-stats { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .drop-overlay {

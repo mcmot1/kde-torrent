@@ -246,9 +246,17 @@ function createTray() {
 }
 
 function createWindow() {
+  // restore previous window position and size
+  let ws = null;
+  try { ws = JSON.parse(fs.readFileSync(path.join(userDataDir, 'window-state.json'), 'utf8')); } catch { /* first run */ }
   win = new BrowserWindow({
-    width: 1100, height: 720, minWidth: 900, minHeight: 600,
+    width: (ws && ws.width) || 1100,
+    height: (ws && ws.height) || 720,
+    x: ws && Number.isInteger(ws.x) ? ws.x : undefined,
+    y: ws && Number.isInteger(ws.y) ? ws.y : undefined,
+    minWidth: 900, minHeight: 600,
     backgroundColor: '#12141a', title: 'KDE Torrent',
+    autoHideMenuBar: true, // hide the default English menu (shows on Alt if needed)
     icon: nativeImage.createFromPath(ICON),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -257,6 +265,18 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // persist window bounds (debounced)
+  let saveTimer = null;
+  const saveBounds = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try {
+        fs.writeFileSync(path.join(userDataDir, 'window-state.json'), JSON.stringify(win.getBounds()));
+      } catch { /* ignore */ }
+    }, 500);
+  };
+  win.on('resize', saveBounds);
+  win.on('move', saveBounds);
   win.on('close', (e) => {
     if (!isQuitting) { e.preventDefault(); win.hide(); } // close -> tray
   });
@@ -264,8 +284,11 @@ function createWindow() {
     win.webContents.on('did-finish-load', () => {
       try {
         fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.log'), 'SELFTEST_OK ' + new Date().toISOString());
+        win.webContents.capturePage().then((img) => {
+          try { fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.png'), img.toPNG()); } catch { /* ignore */ }
+          setTimeout(() => { isQuitting = true; app.quit(); }, 1500);
+        });
       } catch { /* ignore */ }
-      setTimeout(() => { isQuitting = true; app.quit(); }, 2500);
     });
   }
 }
