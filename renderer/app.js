@@ -281,7 +281,7 @@ document.addEventListener('drop', async (e) => {
   const text = e.dataTransfer.getData('text');
   if (text && text.startsWith('magnet:')) {
     const res = await window.api.addMagnet(text);
-    log(res.ok ? 'Торрент добавлен' : 'Ошибка: ' + res.error);
+    log(res.ok ? (res.dup ? 'Уже добавлен' : 'Торрент добавлен') : 'Ошибка: ' + res.error);
     return refresh();
   }
   for (const file of e.dataTransfer.files) {
@@ -289,7 +289,7 @@ document.addEventListener('drop', async (e) => {
       try {
         const buf = new Uint8Array(await file.arrayBuffer());
         const res = await window.api.addBuffer(Array.from(buf));
-        log(res.ok ? 'Торрент добавлен: ' + file.name : 'Ошибка: ' + res.error);
+        log(res.ok ? (res.dup ? 'Уже добавлен: ' : 'Торрент добавлен: ') + file.name : 'Ошибка: ' + res.error);
       } catch (err) {
         log('Ошибка добавления: ' + err.message);
       }

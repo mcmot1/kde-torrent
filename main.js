@@ -19,10 +19,19 @@ const startedAt = Date.now();
 
 // ---------- crash guard: log fatal errors instead of silently dying ----------
 let crashLogFile = null;
+const LOG_MAX_SIZE = 1024 * 1024; // ~1 МБ, дальше ротация в .1
+function rotateLog(file) {
+  try {
+    if (fs.statSync(file).size > LOG_MAX_SIZE) fs.renameSync(file, file + '.1');
+  } catch { /* файла ещё нет */ }
+}
 function logCrash(kind, e) {
   const line = '[' + new Date().toISOString() + '] ' + kind + ': ' + ((e && e.stack) || e) + '\n';
   try {
-    if (!crashLogFile) crashLogFile = path.join(app.getPath('userData'), 'crash.log');
+    if (!crashLogFile) {
+      crashLogFile = path.join(app.getPath('userData'), 'crash.log');
+      rotateLog(crashLogFile);
+    }
     fs.appendFileSync(crashLogFile, line);
   } catch { /* userData not ready yet */ }
   try { send('log', 'Внутренняя ошибка: ' + ((e && e.message) || e)); } catch { /* ignore */ }
@@ -177,7 +186,10 @@ function send(channel, data) {
 let appLogFile = null;
 function appLog(msg) {
   try {
-    if (!appLogFile) appLogFile = path.join(app.getPath('userData'), 'app.log');
+    if (!appLogFile) {
+      appLogFile = path.join(app.getPath('userData'), 'app.log');
+      rotateLog(appLogFile);
+    }
     fs.appendFileSync(appLogFile, '[' + new Date().toISOString() + '] ' + msg + '\n');
   } catch { /* ignore */ }
 }
@@ -369,10 +381,13 @@ function createWindow() {
     win.webContents.on('did-finish-load', () => {
       try {
         fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.log'), 'SELFTEST_OK ' + new Date().toISOString());
-        win.webContents.capturePage().then((img) => {
-          try { fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.png'), img.toPNG()); } catch { /* ignore */ }
-          setTimeout(() => { isQuitting = true; app.quit(); }, 1500);
-        });
+        // ждём первый опрос stats (1 с), чтобы на снимке были реальные данные
+        setTimeout(() => {
+          win.webContents.capturePage().then((img) => {
+            try { fs.writeFileSync(path.join(app.getPath('userData'), 'selftest.png'), img.toPNG()); } catch { /* ignore */ }
+            setTimeout(() => { isQuitting = true; app.quit(); }, 1500);
+          });
+        }, 2500);
       } catch { /* ignore */ }
     });
   }
