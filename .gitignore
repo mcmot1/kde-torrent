@@ -1,0 +1,17 @@
+# dependencies
+node_modules/
+
+# portable node used for builds
+tools/
+
+# build outputs
+dist/
+dist-out/
+dist-v3/
+
+# version snapshots (history lives in git)
+versions/
+
+# test artifacts
+selftest.log
+electron.log

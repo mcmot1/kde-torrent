@@ -1,0 +1,49 @@
+{
+  "name": "kde-torrent",
+  "version": "0.4.1",
+  "description": "Desktop torrent client (Electron + WebTorrent)",
+  "main": "main.js",
+  "scripts": {
+    "start": "node launch.js",
+    "dev": "node launch.js --selftest",
+    "snapshot": "node scripts/snapshot.js",
+    "dist": "node scripts/build.js"
+  },
+  "build": {
+    "appId": "com.kdetorrent.app",
+    "productName": "KDE Torrent",
+    "npmRebuild": false,
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "launch.js",
+      "renderer/**",
+      "assets/**",
+      "CHANGELOG.md",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "KDE Torrent",
+      "language": "1049"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "webtorrent": "^3.0.21"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0"
+  }
+}
