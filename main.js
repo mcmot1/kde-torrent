@@ -26,7 +26,7 @@ let streamPort = null;
 let isQuitting = false;
 
 let userDataDir = null;
-let settings = { downloadDir: null, watchFolder: '', maxConns: 55 };
+let settings = { downloadDir: null, watchFolder: '', maxConns: 55, updateRepo: 'mcmot1/kde-torrent' };
 let stateFile = null;
 let settingsFile = null;
 

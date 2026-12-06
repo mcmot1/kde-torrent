@@ -1,6 +1,6 @@
 {
   "name": "kde-torrent",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Desktop torrent client (Electron + WebTorrent)",
   "main": "main.js",
   "scripts": {
@@ -29,6 +29,11 @@
     "win": {
       "target": "nsis",
       "icon": "assets/icon.ico"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "mcmot1",
+      "repo": "kde-torrent"
     },
     "nsis": {
       "oneClick": false,
