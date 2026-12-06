@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('api', {
   pause: (hash) => ipcRenderer.invoke('pause', hash),
   resume: (hash) => ipcRenderer.invoke('resume', hash),
   remove: (hash) => ipcRenderer.invoke('remove', hash),
+  recheck: (hash) => ipcRenderer.invoke('recheck', hash),
+  peers: (hash) => ipcRenderer.invoke('peers', hash),
   setFile: (hash, index, selected) => ipcRenderer.invoke('set-file', { hash, index, selected }),
   stats: () => ipcRenderer.invoke('stats'),
   logMsg: (msg) => ipcRenderer.invoke('log-msg', msg),

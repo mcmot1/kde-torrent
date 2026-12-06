@@ -219,7 +219,26 @@ function serialize(t) {
 }
 function listTorrents() { return client ? client.torrents.map(serialize) : []; }
 
-async function addTorrent(source) {
+// peers of one torrent (by infoHash) or of all torrents (hash = null)
+function listPeers(hash) {
+  const out = [];
+  for (const t of (client ? client.torrents : [])) {
+    if (hash && t.infoHash !== hash) continue;
+    for (const w of t.wires || []) {
+      out.push({
+        address: w.remoteAddress
+          ? w.remoteAddress + (w.remotePort ? ':' + w.remotePort : '')
+          : (w.peerId ? String(w.peerId).slice(0, 12) + '…' : '—'),
+        down: typeof w.downloadSpeed === 'function' ? w.downloadSpeed() : 0,
+        up: typeof w.uploadSpeed === 'function' ? w.uploadSpeed() : 0,
+      });
+    }
+  }
+  out.sort((a, b) => b.down - a.down);
+  return out;
+}
+
+async function addTorrent(source, timeoutMs = 15000) {
   const c = await getClient();
   // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
   // Convert a .torrent file path into its raw bytes.
@@ -254,7 +273,7 @@ async function addTorrent(source) {
       finish({ ok: false, error: e.message });
     });
     t.on('ready', () => finish({ ok: true, infoHash: t.infoHash }));
-    setTimeout(() => finish({ ok: false, error: 'Таймаут ожидания торрента' }), 15000);
+    setTimeout(() => finish({ ok: false, error: 'Таймаут ожидания торрента' }), timeoutMs);
   });
 }
 
@@ -274,6 +293,25 @@ function setPaused(hash, paused) {
   if (paused) pausedSet.add(hash); else pausedSet.delete(hash);
   if (t) applySelections(t);
   return listTorrents();
+}
+
+// Force recheck (как в qBittorrent): удаляем торрент БЕЗ данных и добавляем
+// заново — при добавлении WebTorrent пересчитывает хеши существующих кусков
+// на диске (событие 'ready' приходит после верификации), прогресс
+// корректируется, недостающие куски докачиваются. Пауза и выбор файлов
+// сохраняются: pausedSet/deselectedMap не трогаем, applySelections их
+// применит заново на 'metadata'.
+async function recheckTorrent(hash) {
+  const c = await getClient();
+  const t = await c.get(hash); // client.get() асинхронный — не забывать await
+  if (!t) return { ok: false, error: 'Торрент не найден' };
+  const magnet = t.magnetURI;
+  const name = t.name || magnet;
+  await new Promise((r) => c.remove(hash, { destroyStore: false }, r));
+  send('torrents', listTorrents());
+  const res = await addTorrent(magnet, 30 * 60 * 1000); // большие раздачи проверяются долго
+  if (res.ok) send('log', 'Проверка торрента завершена: ' + name);
+  return res;
 }
 
 // ---------- streaming server for the built-in player ----------
@@ -436,6 +474,15 @@ app.whenReady().then(async () => {
     saveState();
     return listTorrents();
   });
+  ipcMain.handle('recheck', (_e, hash) => recheckTorrent(hash));
+  ipcMain.handle('peers', (_e, hash) => {
+    try {
+      return listPeers(hash);
+    } catch (e) {
+      appLog('peers error: ' + ((e && e.stack) || e));
+      return [];
+    }
+  });
   ipcMain.handle('set-file', (_e, { hash, index, selected }) => {
     const t = client && client.get(hash);
     if (t && t.files && t.files[index]) {
@@ -560,6 +607,20 @@ app.whenReady().then(async () => {
               ' stats=' + JSON.stringify({ torrents: listTorrents().length }));
           } catch (e) { alog('TICK ERROR: ' + ((e && e.stack) || e)); }
         }, 5000);
+        // exercise peers + recheck paths (пиры успевают подключиться за ~15 с)
+        setTimeout(async () => {
+          try {
+            const peers = listPeers(null);
+            alog('PEERS count=' + peers.length + ' sample=' + JSON.stringify(peers.slice(0, 3)));
+            const hash = client && client.torrents[0] && client.torrents[0].infoHash;
+            if (hash) {
+              alog('RECHECK start ' + hash);
+              const res = await recheckTorrent(hash);
+              alog('RECHECK result: ' + JSON.stringify(res));
+              alog('PEERS after recheck: ' + listPeers(hash).length);
+            }
+          } catch (e) { alog('RECHECK ERROR: ' + ((e && e.stack) || e)); }
+        }, 15000);
       } catch (e) { alog('ADDTEST ERROR: ' + ((e && e.stack) || e)); }
     })();
     setInterval(() => alog('ALIVE ' + Math.round(process.uptime()) + 's'), 5000);

@@ -4,7 +4,7 @@ const empty = $('#empty');
 
 // ---------- persistent UI state ----------
 const ui = Object.assign(
-  { sortKey: 'name', sortDir: 1, filter: 'all', search: '' },
+  { sortKey: 'name', sortDir: 1, filter: 'all', search: '', peersOpen: false },
   JSON.parse(localStorage.getItem('ui') || '{}')
 );
 function saveUi() { localStorage.setItem('ui', JSON.stringify(ui)); }
@@ -78,6 +78,7 @@ function render(data) {
       <td>${t.numPeers}</td>
       <td class="${cls}">${status}</td>
       <td class="row-actions">${btn}
+        <button onclick="recheck('${t.infoHash}')" title="Проверить (пересчитать хеши)">⟳</button>
         <button onclick="copyMagnet('${t.infoHash}')" title="Копировать magnet-ссылку">🔗</button>
         <button onclick="act('remove','${t.infoHash}')" title="Удалить">✕</button></td>
     </tr>`];
@@ -105,6 +106,12 @@ window.play = (hash, index) => window.api.play(hash, index);
 window.copyMagnet = (hash) => {
   const t = lastData.torrents.find((x) => x.infoHash === hash);
   if (t) { window.api.copy(t.magnetURI); log('Magnet-ссылка скопирована'); }
+};
+window.recheck = async (hash) => {
+  log('Проверка торрента…');
+  const res = await window.api.recheck(hash);
+  if (!res.ok) log('Ошибка проверки: ' + res.error);
+  refresh();
 };
 
 // ---------- graph ----------
@@ -136,6 +143,34 @@ function drawGraph(g) {
     `<span style="color:#3ecf8e">↑ ${fmtSpeed(g.upSpeed)}</span><br>` +
     `Скачано ${fmtBytes(totalDown)} · Роздано ${fmtBytes(totalUp)}`;
 }
+
+// ---------- peers panel ----------
+let peersTimer = null;
+function setPeersOpen(open) {
+  ui.peersOpen = open; saveUi();
+  $('#peersPanel').classList.toggle('hidden', !open);
+  $('#peersToggle').classList.toggle('active', open);
+  if (open) {
+    refreshPeers();
+    peersTimer = setInterval(refreshPeers, 1000);
+  } else if (peersTimer) {
+    clearInterval(peersTimer); peersTimer = null;
+  }
+}
+async function refreshPeers() {
+  if (!ui.peersOpen) return;
+  try {
+    const hash = expanded.size ? [...expanded][0] : null; // пиры раскрытого торрента, иначе все
+    const peers = await window.api.peers(hash);
+    const t = hash && lastData.torrents.find((x) => x.infoHash === hash);
+    $('#peersTitle').textContent = 'Пиры' + (t ? ': ' + t.name : (hash ? '' : ' (все торренты)'));
+    $('#peersEmpty').style.display = peers.length ? 'none' : 'block';
+    $('#peersList').innerHTML = peers.slice(0, 200).map((p) => `
+      <tr><td>${esc(p.address)}</td><td>${fmtSpeed(p.down)}</td><td>${fmtSpeed(p.up)}</td></tr>`).join('');
+  } catch { /* keep UI alive */ }
+}
+$('#peersToggle').onclick = () => setPeersOpen(!ui.peersOpen);
+if (ui.peersOpen) setPeersOpen(true);
 
 // ---------- actions ----------
 $('#addMagnetBtn').onclick = addMagnet;

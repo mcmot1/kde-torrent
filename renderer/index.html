@@ -82,8 +82,20 @@
         <span class="lg-up">↑ отдача</span>
       </div>
     </div>
+    <button id="peersToggle" title="Показать/скрыть панель пиров">Пиры</button>
     <div id="globalStats" class="global-stats"></div>
   </footer>
+
+  <div id="peersPanel" class="peers-panel hidden">
+    <div class="peers-head" id="peersTitle">Пиры</div>
+    <div class="peers-scroll">
+      <table class="peers-table">
+        <thead><tr><th>Адрес</th><th>↓ Скорость</th><th>↑ Скорость</th></tr></thead>
+        <tbody id="peersList"></tbody>
+      </table>
+      <div id="peersEmpty" class="peers-empty">Нет подключённых пиров</div>
+    </div>
+  </div>
 
   <div id="dropOverlay" class="drop-overlay hidden">Отпустите, чтобы добавить торрент</div>
 

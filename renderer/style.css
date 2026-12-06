@@ -68,6 +68,16 @@ footer { display: flex; align-items: center; gap: 14px; padding: 8px 18px; borde
 .lg-down { color: var(--accent); }
 .lg-up { color: var(--ok); }
 .global-stats { font-size: 12px; color: var(--muted); white-space: nowrap; }
+#peersToggle { padding: 4px 10px; font-size: 12px; border-radius: 12px; }
+#peersToggle.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.peers-panel { border-top: 1px solid #262b36; background: var(--panel); padding: 6px 18px 10px; }
+.peers-panel.hidden { display: none; }
+.peers-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peers-scroll { max-height: 150px; overflow-y: auto; }
+.peers-table { width: 100%; min-width: 0; border-collapse: collapse; }
+.peers-table th, .peers-table td { padding: 3px 10px 3px 0; font-size: 12px; border-bottom: 1px solid #20242e; }
+.peers-table th { color: var(--muted); font-weight: normal; position: sticky; top: 0; background: var(--panel); }
+.peers-empty { font-size: 12px; color: var(--muted); padding: 8px 0; }
 .drop-overlay {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
   background: rgba(79, 140, 255, 0.15); border: 3px dashed var(--accent);
