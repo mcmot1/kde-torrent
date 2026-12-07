@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   addFile: () => ipcRenderer.invoke('add-file'),
   pause: (hash) => ipcRenderer.invoke('pause', hash),
   resume: (hash) => ipcRenderer.invoke('resume', hash),
-  remove: (hash) => ipcRenderer.invoke('remove', hash),
+  remove: (hash, deleteFiles) => ipcRenderer.invoke('remove', { hash, deleteFiles }),
   recheck: (hash) => ipcRenderer.invoke('recheck', hash),
   peers: (hash) => ipcRenderer.invoke('peers', hash),
   setFile: (hash, index, selected) => ipcRenderer.invoke('set-file', { hash, index, selected }),

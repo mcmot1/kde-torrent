@@ -288,8 +288,8 @@ function applySelections(t) {
   }
 }
 
-function setPaused(hash, paused) {
-  const t = client && client.get(hash);
+async function setPaused(hash, paused) {
+  const t = client && (await client.get(hash));
   if (paused) pausedSet.add(hash); else pausedSet.delete(hash);
   if (t) applySelections(t);
   return listTorrents();
@@ -318,10 +318,10 @@ async function recheckTorrent(hash) {
 
 function startStreamServer() {
   if (streamServer) return;
-  streamServer = http.createServer((req, res) => {
+  streamServer = http.createServer(async (req, res) => {
     const m = req.url.match(/^\/stream\/([a-f0-9]+)\/(\d+)/i);
     if (!m) { res.statusCode = 404; return res.end(); }
-    const t = client && client.get(m[1]);
+    const t = client && (await client.get(m[1]));
     const f = t && t.files && t.files[Number(m[2])];
     if (!f) { res.statusCode = 404; return res.end(); }
     const ext = (f.name.split('.').pop() || '').toLowerCase();
@@ -345,8 +345,8 @@ function startStreamServer() {
   streamServer.listen(0, '127.0.0.1', () => { streamPort = streamServer.address().port; });
 }
 
-function openPlayer(hash, index) {
-  const t = client && client.get(hash);
+async function openPlayer(hash, index) {
+  const t = client && (await client.get(hash));
   const f = t && t.files && t.files[index];
   if (!f) return { ok: false, error: 'Файл не найден' };
   if (playerWin && !playerWin.isDestroyed()) playerWin.close();
@@ -467,9 +467,16 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('pause', (_e, hash) => setPaused(hash, true));
   ipcMain.handle('resume', (_e, hash) => setPaused(hash, false));
-  ipcMain.handle('remove', async (_e, hash) => {
+  ipcMain.handle('remove', async (_e, { hash, deleteFiles }) => {
     const c = await getClient();
-    if (c.get(hash)) await new Promise((r) => c.remove(hash, r));
+    const t = await c.get(hash); // client.get() асинхронный
+    if (t) {
+      await new Promise((r) => {
+        c.remove(hash, { destroyStore: !!deleteFiles }, () => r());
+        setTimeout(r, 5000); // страховка, если callback не придёт
+      });
+      appLog('Торрент удалён' + (deleteFiles ? ' вместе с файлами' : '') + ': ' + (t.name || hash));
+    }
     pausedSet.delete(hash); deselectedMap.delete(hash);
     saveState();
     return listTorrents();
@@ -483,8 +490,8 @@ app.whenReady().then(async () => {
       return [];
     }
   });
-  ipcMain.handle('set-file', (_e, { hash, index, selected }) => {
-    const t = client && client.get(hash);
+  ipcMain.handle('set-file', async (_e, { hash, index, selected }) => {
+    const t = client && (await client.get(hash));
     if (t && t.files && t.files[index]) {
       const des = deselected(hash);
       if (selected) { des.delete(index); t.files[index].select(); }

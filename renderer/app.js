@@ -66,11 +66,13 @@ function render(data) {
   list.innerHTML = torrents.map((t) => {
     const [status, cls] = statusOf(t);
     const pct = (t.progress * 100).toFixed(1);
+    // NOTE: CSP запрещает inline-обработчики (onclick=...) — только data-action,
+    // клики разбирает делегированный слушатель на tbody (см. ниже).
     const btn = t.paused
-      ? `<button onclick="act('resume','${t.infoHash}')" title="Возобновить">▶</button>`
-      : `<button onclick="act('pause','${t.infoHash}')" title="Пауза">⏸</button>`;
+      ? `<button data-action="resume" data-hash="${t.infoHash}" title="Возобновить">▶</button>`
+      : `<button data-action="pause" data-hash="${t.infoHash}" title="Пауза">⏸</button>`;
     const rows = [`<tr class="${t.done ? 'done' : ''}">
-      <td class="name" title="${esc(t.name)}" onclick="toggleFiles('${t.infoHash}')">${esc(t.name)}</td>
+      <td class="name" title="${esc(t.name)}" data-action="toggleFiles" data-hash="${t.infoHash}">${esc(t.name)}</td>
       <td>${fmtBytes(t.length)}</td>
       <td><div class="progress"><div style="width:${pct}%"></div></div><span>${pct}%</span></td>
       <td>${fmtSpeed(t.downloadSpeed)}</td>
@@ -78,22 +80,39 @@ function render(data) {
       <td>${t.numPeers}</td>
       <td class="${cls}">${status}</td>
       <td class="row-actions">${btn}
-        <button onclick="recheck('${t.infoHash}')" title="Проверить (пересчитать хеши)">⟳</button>
-        <button onclick="copyMagnet('${t.infoHash}')" title="Копировать magnet-ссылку">🔗</button>
-        <button onclick="act('remove','${t.infoHash}')" title="Удалить">✕</button></td>
+        <button data-action="recheck" data-hash="${t.infoHash}" title="Проверить (пересчитать хеши)">⟳</button>
+        <button data-action="copyMagnet" data-hash="${t.infoHash}" title="Копировать magnet-ссылку">🔗</button>
+        <button data-action="remove" data-hash="${t.infoHash}" title="Удалить">✕</button></td>
     </tr>`];
     if (expanded.has(t.infoHash) && t.files.length) {
       rows.push(`<tr class="files-row"><td colspan="8"><div class="file-list">${t.files.map((f) => `
         <div class="file-item">
-          <input type="checkbox" ${f.selected ? 'checked' : ''} onchange="setFile('${t.infoHash}',${f.index},this.checked)" title="Качать" />
+          <input type="checkbox" ${f.selected ? 'checked' : ''} data-action="setFile" data-hash="${t.infoHash}" data-index="${f.index}" title="Качать" />
           <span class="fname">${esc(f.name)}</span>
           <span class="fsize">${fmtBytes(f.length)}</span>
-          ${f.playable ? `<button onclick="play('${t.infoHash}',${f.index})" title="Смотреть/слушать">▶</button>` : ''}
+          ${f.playable ? `<button data-action="play" data-hash="${t.infoHash}" data-index="${f.index}" title="Смотреть/слушать">▶</button>` : ''}
         </div>`).join('')}</div></td></tr>`);
     }
     return rows.join('');
   }).join('');
 }
+
+// делегированные обработчики строк (CSP не пускает inline onclick)
+list.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || el.type === 'checkbox') return; // чекбоксы — через change
+  const { action, hash, index } = el.dataset;
+  if (action === 'toggleFiles') toggleFiles(hash);
+  else if (action === 'copyMagnet') copyMagnet(hash);
+  else if (action === 'recheck') recheck(hash);
+  else if (action === 'play') play(hash, Number(index));
+  else if (action === 'remove') askRemove(hash);
+  else if (action === 'pause' || action === 'resume') act(action, hash);
+});
+list.addEventListener('change', (e) => {
+  const el = e.target.closest('input[data-action="setFile"]');
+  if (el) setFile(el.dataset.hash, Number(el.dataset.index), el.checked);
+});
 
 window.act = async (action, hash) => {
   render({ torrents: await window.api[action](hash), global: lastData.global });
@@ -113,6 +132,28 @@ window.recheck = async (hash) => {
   if (!res.ok) log('Ошибка проверки: ' + res.error);
   refresh();
 };
+
+// ---------- remove confirmation ----------
+let removeTarget = null;
+window.askRemove = (hash) => {
+  const t = lastData.torrents.find((x) => x.infoHash === hash);
+  removeTarget = hash;
+  $('#removeText').textContent = t ? t.name : hash;
+  $('#removeFiles').checked = false;
+  $('#removeModal').classList.remove('hidden');
+};
+function closeRemove() { removeTarget = null; $('#removeModal').classList.add('hidden'); }
+$('#removeConfirm').onclick = async () => {
+  const hash = removeTarget;
+  const delFiles = $('#removeFiles').checked;
+  closeRemove();
+  if (!hash) return;
+  const torrents = await window.api.remove(hash, delFiles);
+  log(delFiles ? 'Торрент и загруженные файлы удалены' : 'Торрент удалён');
+  render({ torrents, global: lastData.global });
+};
+$('#removeCancel').onclick = closeRemove;
+$('#removeClose').onclick = closeRemove;
 
 // ---------- graph ----------
 const history = { down: [], up: [] };
@@ -338,6 +379,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/' && document.activeElement !== $('#search')) { e.preventDefault(); $('#search').focus(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); $('#magnet').focus(); }
   if (e.key === 'Escape') {
+    if (!$('#removeModal').classList.contains('hidden')) { closeRemove(); return; }
     if (!$('#aboutModal').classList.contains('hidden')) { $('#aboutModal').classList.add('hidden'); return; }
     $('#search').value = ''; ui.search = ''; saveUi(); render(lastData); $('#search').blur();
   }
