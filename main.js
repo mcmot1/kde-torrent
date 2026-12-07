@@ -46,20 +46,32 @@ process.on('unhandledRejection', (e) => logCrash('unhandledRejection', e));
 const gotInstanceLock = app.requestSingleInstanceLock();
 if (!gotInstanceLock) app.quit();
 
-// .torrent файлы, переданные в командной строке (ассоциация файлов).
-// Отдаём их renderer'у — тот покажет обычный диалог выбора папки загрузки.
+// .torrent файлы и magnet-ссылки, переданные в командной строке (ассоциация
+// файлов / протокол magnet:). Отдаём их renderer'у — тот покажет обычный
+// диалог выбора папки загрузки.
 const pendingOpenFiles = [];
 let rendererReady = false;
-function torrentPathsFromArgv(argv) {
-  return argv.filter((a) => typeof a === 'string' && a.toLowerCase().endsWith('.torrent') && fs.existsSync(a));
+function pendingItemsFromArgv(argv) {
+  const items = [];
+  for (const a of argv) {
+    if (typeof a !== 'string') continue;
+    if (a.toLowerCase().startsWith('magnet:')) items.push({ kind: 'magnet', uri: a });
+    else if (a.toLowerCase().endsWith('.torrent') && fs.existsSync(a)) items.push({ kind: 'file', path: a });
+  }
+  return items;
 }
-function offerTorrentFiles(paths) {
-  for (const p of paths) {
-    try {
-      pendingOpenFiles.push({ name: path.basename(p), buf: fs.readFileSync(p) });
-      appLog('Торрент-файл из командной строки: ' + p);
-    } catch (e) {
-      appLog('Не удалось прочитать торрент-файл ' + p + ': ' + e.message);
+function offerArgvItems(items) {
+  for (const it of items) {
+    if (it.kind === 'magnet') {
+      pendingOpenFiles.push({ kind: 'magnet', uri: it.uri });
+      appLog('Magnet-ссылка из командной строки: ' + it.uri.slice(0, 120));
+    } else {
+      try {
+        pendingOpenFiles.push({ kind: 'buffer', name: path.basename(it.path), buf: fs.readFileSync(it.path) });
+        appLog('Торрент-файл из командной строки: ' + it.path);
+      } catch (e) {
+        appLog('Не удалось прочитать торрент-файл ' + it.path + ': ' + e.message);
+      }
     }
   }
   flushPendingFiles();
@@ -75,7 +87,7 @@ if (gotInstanceLock) {
       win.show();
       win.focus();
     }
-    offerTorrentFiles(torrentPathsFromArgv(argv));
+    offerArgvItems(pendingItemsFromArgv(argv));
   });
 }
 
@@ -199,10 +211,16 @@ function deselected(hash) {
 function saveState() {
   if (!client || !stateFile) return;
   saveJSON(stateFile, {
-    // magnets — для совместимости со старым форматом; entries — с папкой загрузки
+    // magnets — для совместимости со старым форматом; entries — с папкой
+    // загрузки, паузой и снятыми галочками файлов
     magnets: client.torrents.map((t) => t.magnetURI).filter(Boolean),
     entries: client.torrents
-      .map((t) => ({ magnet: t.magnetURI, path: t.path }))
+      .map((t) => ({
+        magnet: t.magnetURI,
+        path: t.path,
+        paused: pausedSet.has(t.infoHash),
+        files: [...(deselectedMap.get(t.infoHash) || [])],
+      }))
       .filter((e) => e.magnet),
   });
 }
@@ -256,6 +274,8 @@ function serialize(t) {
     numPeers: t.numPeers,
     paused: pausedSet.has(t.infoHash),
     done: t.done,
+    eta: (!t.done && !pausedSet.has(t.infoHash) && t.downloadSpeed > 0 && isFinite(t.timeRemaining))
+      ? t.timeRemaining : Infinity,
     files: (t.files || []).map((f, i) => ({
       index: i, name: f.name, length: f.length, path: f.path,
       selected: !des.has(i) && !pausedSet.has(t.infoHash),
@@ -284,7 +304,7 @@ function listPeers(hash) {
   return out;
 }
 
-async function addTorrent(source, { timeoutMs = 15000, path: customPath } = {}) {
+async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused, deselected: desel } = {}) {
   const c = await getClient();
   // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
   // Convert a .torrent file path into its raw bytes.
@@ -300,6 +320,15 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath } = {}) 
   try { fs.mkdirSync(dlPath, { recursive: true }); } catch (e) {
     return { ok: false, error: 'Не удалось создать папку загрузки: ' + e.message };
   }
+  // infoHash из источника: у WebTorrent он появляется у объекта торрента
+  // только после асинхронного парсинга, а восстановленное состояние
+  // (пауза/выбор файлов) нужно засеять ДО события metadata
+  let srcHash = null;
+  try {
+    const pt = await import('parse-torrent');
+    const parsed = await (pt.default || pt)(input); // parse-torrent 11.x — async
+    if (parsed && parsed.infoHash) srcHash = parsed.infoHash.toLowerCase();
+  } catch (e) { /* некорректный ввод — addTorrent вернёт ошибку ниже */ }
   // NOTE: client.get() is ASYNC in WebTorrent 3.x — without await it returns a
   // Promise (always truthy), which used to make every add a false "duplicate".
   let existing = null;
@@ -310,6 +339,10 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath } = {}) 
     const finish = (res) => { if (!done) { done = true; resolve(res); } };
     let t;
     try { t = c.add(input, { path: dlPath }); } catch (e) { return finish({ ok: false, error: e.message }); }
+    // восстановленное состояние (пауза/выбор файлов) применится в applySelections на metadata
+    const seedHash = srcHash || t.infoHash;
+    if (seedHash && paused) pausedSet.add(seedHash);
+    if (seedHash && Array.isArray(desel) && desel.length) deselectedMap.set(seedHash, new Set(desel.map(Number)));
     t.on('metadata', () => { applySelections(t); send('torrents', listTorrents()); saveState(); });
     t.on('done', () => {
       send('torrents', listTorrents());
@@ -342,6 +375,7 @@ async function setPaused(hash, paused) {
   const t = client && (await client.get(hash));
   if (paused) pausedSet.add(hash); else pausedSet.delete(hash);
   if (t) applySelections(t);
+  saveState(); // пауза должна переживать перезапуск
   return listTorrents();
 }
 
@@ -517,34 +551,48 @@ function regDefaultValue(out) {
 // эффективное состояние: если задан UserChoice — решает он, иначе HKCR
 async function getFileAssoc() {
   try {
+    let torrentOn = false;
     const uc = await reg(['query', USERCHOICE_KEY, '/v', 'ProgId']);
     if (uc.ok) {
       const m = uc.out.match(/ProgId\s+REG_SZ\s+(.+)/);
-      return !!m && m[1].trim().toLowerCase() === ASSOC_PROGID.toLowerCase();
+      torrentOn = !!m && m[1].trim().toLowerCase() === ASSOC_PROGID.toLowerCase();
+    } else {
+      const q = await reg(['query', 'HKCR\\.torrent', '/ve']);
+      const progid = q.ok ? regDefaultValue(q.out) : '';
+      if (progid) {
+        const c = await reg(['query', `HKCR\\${progid}\\shell\\open\\command`, '/ve']);
+        torrentOn = c.ok && c.out.toLowerCase().includes(path.basename(process.execPath).toLowerCase());
+      }
     }
-    const q = await reg(['query', 'HKCR\\.torrent', '/ve']);
-    const progid = q.ok ? regDefaultValue(q.out) : '';
-    if (!progid) return false;
-    const c = await reg(['query', `HKCR\\${progid}\\shell\\open\\command`, '/ve']);
-    return c.ok && c.out.toLowerCase().includes(path.basename(process.execPath).toLowerCase());
+    const mg = await reg(['query', 'HKCR\\magnet\\shell\\open\\command', '/ve']);
+    const magnetOn = mg.ok && mg.out.toLowerCase().includes(path.basename(process.execPath).toLowerCase());
+    return torrentOn && magnetOn;
   } catch { return false; }
 }
 async function setFileAssoc(enable) {
+  const exe = process.execPath;
+  const cmd = app.isPackaged ? `"${exe}" "%1"` : `"${exe}" "${app.getAppPath()}" "%1"`;
   if (enable) {
-    const exe = process.execPath;
-    const cmd = app.isPackaged ? `"${exe}" "%1"` : `"${exe}" "${app.getAppPath()}" "%1"`;
     await reg(['add', 'HKCU\\Software\\Classes\\.torrent', '/ve', '/d', ASSOC_PROGID, '/f']);
     await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}`, '/ve', '/d', 'Торрент-файл', '/f']);
     await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}\\DefaultIcon`, '/ve', '/d', `"${exe}",0`, '/f']);
     await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}\\shell\\open`, '/ve', '/d', 'Open with KDE Torrent', '/f']);
     await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}\\shell\\open\\command`, '/ve', '/d', cmd, '/f']);
+    // протокол magnet: — та же per-user регистрация
+    await reg(['add', 'HKCU\\Software\\Classes\\magnet', '/ve', '/d', 'URL:Magnet URI', '/f']);
+    await reg(['add', 'HKCU\\Software\\Classes\\magnet', '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f']);
+    await reg(['add', 'HKCU\\Software\\Classes\\magnet\\shell\\open\\command', '/ve', '/d', cmd, '/f']);
     // UserChoice (запомненный выбор пользователя) важнее регистрации;
     // на новых Windows ключ защищён ACL — тогда предлагаем системный диалог
     await reg(['delete', USERCHOICE_KEY, '/f']);
   } else {
     await reg(['delete', 'HKCU\\Software\\Classes\\.torrent', '/f']);
     await reg(['delete', `HKCU\\Software\\Classes\\${ASSOC_PROGID}`, '/f']);
-    // UserChoice трогаем, только если он указывает на нас
+    // magnet трогаем, только если он указывает на нас
+    const mg = await reg(['query', 'HKCR\\magnet\\shell\\open\\command', '/ve']);
+    if (mg.ok && mg.out.toLowerCase().includes(path.basename(process.execPath).toLowerCase())) {
+      await reg(['delete', 'HKCU\\Software\\Classes\\magnet', '/f']);
+    }
     const uc = await reg(['query', USERCHOICE_KEY, '/v', 'ProgId']);
     if (uc.ok && uc.out.toLowerCase().includes(ASSOC_PROGID.toLowerCase())) {
       await reg(['delete', USERCHOICE_KEY, '/f']);
@@ -578,7 +626,8 @@ async function offerOpenWithDialog() {
       type: 'info', title: 'Ассоциация .torrent',
       message: 'Файлы .torrent сейчас открывает другая программа',
       detail: 'Регистрация KDE Torrent добавлена, но Windows запомнила другой выбор. ' +
-        'В системном диалоге выберите KDE Torrent и нажмите «Всегда».',
+        'В системном диалоге выберите KDE Torrent и нажмите «Всегда». ' +
+        'Для magnet-ссылок выбор делается в браузере при первом клике по ссылке.',
       buttons: ['Открыть диалог выбора', 'Позже'],
     });
     if (r.response === 0) {
@@ -648,6 +697,7 @@ app.whenReady().then(async () => {
       const des = deselected(hash);
       if (selected) { des.delete(index); t.files[index].select(); }
       else { des.add(index); t.files[index].deselect(); }
+      saveState(); // выбор файлов должен переживать перезапуск
     }
     return listTorrents();
   });
@@ -714,6 +764,24 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('file-assoc-get', () => getFileAssoc());
   ipcMain.handle('file-assoc-set', (_e, enable) => setFileAssoc(!!enable));
+  ipcMain.handle('open-torrent-folder', async (_e, hash) => {
+    const t = client && (await client.get(hash));
+    if (!t || !t.path) return { ok: false, error: 'Торрент не найден' };
+    const err = await shell.openPath(t.path);
+    return err ? { ok: false, error: err } : { ok: true };
+  });
+  ipcMain.handle('pause-all', async () => {
+    const c = await getClient();
+    for (const t of c.torrents) await setPaused(t.infoHash, true);
+    saveState();
+    return listTorrents();
+  });
+  ipcMain.handle('resume-all', async () => {
+    const c = await getClient();
+    for (const t of c.torrents) await setPaused(t.infoHash, false);
+    saveState();
+    return listTorrents();
+  });
   ipcMain.handle('about', () => {
     let changelog = '';
     try { changelog = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch { /* ignore */ }
@@ -737,18 +805,21 @@ app.whenReady().then(async () => {
 
   createWindow();
   appLog('WINDOW OK');
-  offerTorrentFiles(torrentPathsFromArgv(process.argv)); // запуск с .torrent файлом
+  offerArgvItems(pendingItemsFromArgv(process.argv)); // запуск с .torrent/magnet
   createTray();
   appLog('TRAY OK');
   setupUpdates();
   appLog('UPDATES OK');
 
-  // restore torrents from previous session (entries — с папками загрузки)
+  // restore torrents from previous session (entries — с папками, паузой и
+  // снятыми галочками файлов)
   const saved = loadJSON(stateFile, { magnets: [] });
   const entries = Array.isArray(saved.entries) && saved.entries.length
     ? saved.entries
     : (saved.magnets || []).map((m) => ({ magnet: m }));
-  for (const e of entries) addTorrent(e.magnet, { path: e.path }).catch(() => {});
+  for (const e of entries) {
+    addTorrent(e.magnet, { path: e.path, paused: e.paused, deselected: e.files }).catch(() => {});
+  }
 
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);

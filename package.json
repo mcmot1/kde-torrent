@@ -1,6 +1,6 @@
 {
   "name": "kde-torrent",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "description": "Desktop torrent client (Electron + WebTorrent)",
   "main": "main.js",
   "scripts": {
@@ -36,6 +36,12 @@
         "name": "Torrent File",
         "description": "Торрент-файл",
         "role": "Viewer"
+      }
+    ],
+    "protocols": [
+      {
+        "name": "Magnet URI",
+        "schemes": ["magnet"]
       }
     ],
     "publish": {

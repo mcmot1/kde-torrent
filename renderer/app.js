@@ -21,6 +21,14 @@ function fmtBytes(n) {
   return n.toFixed(i > 0 ? 1 : 0) + ' ' + u[i];
 }
 function fmtSpeed(n) { return fmtBytes(n) + '/s'; }
+function fmtEta(ms) {
+  if (!isFinite(ms) || ms <= 0) return '—';
+  const s = Math.ceil(ms / 1000);
+  if (s >= 359999) return '∞';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h ? h + ':' + p(m) + ':' + p(sec) : m + ':' + p(sec);
+}
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -78,14 +86,16 @@ function render(data) {
       <td>${fmtSpeed(t.downloadSpeed)}</td>
       <td>${fmtSpeed(t.uploadSpeed)}</td>
       <td>${t.numPeers}</td>
+      <td>${fmtEta(t.eta)}</td>
       <td class="${cls}">${status}</td>
       <td class="row-actions">${btn}
         <button data-action="recheck" data-hash="${t.infoHash}" title="Проверить (пересчитать хеши)">⟳</button>
         <button data-action="copyMagnet" data-hash="${t.infoHash}" title="Копировать magnet-ссылку">🔗</button>
+        <button data-action="openFolder" data-hash="${t.infoHash}" title="Открыть папку загрузки">📂</button>
         <button data-action="remove" data-hash="${t.infoHash}" title="Удалить">✕</button></td>
     </tr>`];
     if (expanded.has(t.infoHash) && t.files.length) {
-      rows.push(`<tr class="files-row"><td colspan="8"><div class="file-list">${t.files.map((f) => `
+      rows.push(`<tr class="files-row"><td colspan="9"><div class="file-list">${t.files.map((f) => `
         <div class="file-item">
           <input type="checkbox" ${f.selected ? 'checked' : ''} data-action="setFile" data-hash="${t.infoHash}" data-index="${f.index}" title="Качать" />
           <span class="fname">${esc(f.name)}</span>
@@ -105,6 +115,7 @@ list.addEventListener('click', (e) => {
   if (action === 'toggleFiles') toggleFiles(hash);
   else if (action === 'copyMagnet') copyMagnet(hash);
   else if (action === 'recheck') recheck(hash);
+  else if (action === 'openFolder') openTorrentFolder(hash);
   else if (action === 'play') play(hash, Number(index));
   else if (action === 'remove') askRemove(hash);
   else if (action === 'pause' || action === 'resume') act(action, hash);
@@ -131,6 +142,18 @@ window.recheck = async (hash) => {
   const res = await window.api.recheck(hash);
   if (!res.ok) log('Ошибка проверки: ' + res.error);
   refresh();
+};
+async function openTorrentFolder(hash) {
+  const res = await window.api.openTorrentFolder(hash);
+  if (!res.ok) log('Ошибка: ' + res.error);
+}
+$('#pauseAllBtn').onclick = async () => {
+  render({ torrents: await window.api.pauseAll(), global: lastData.global });
+  log('Все торренты остановлены');
+};
+$('#resumeAllBtn').onclick = async () => {
+  render({ torrents: await window.api.resumeAll(), global: lastData.global });
+  log('Все торренты запущены');
 };
 
 // ---------- remove confirmation ----------
@@ -270,10 +293,15 @@ $('#addFileBtn').onclick = async () => {
   else if (res.error !== 'cancelled') log('Ошибка: ' + res.error);
 };
 
-// .torrent файл, открытый через ассоциацию (двойной клик / «Открыть с помощью»)
+// .torrent файл / magnet-ссылка, открытые через ассоциацию (двойной клик,
+// протокол magnet: из браузера)
 window.api.onOpenTorrentFile((f) => {
-  log('Получен торрент-файл: ' + f.name);
-  askAddPath({ kind: 'buffer', buf: new Uint8Array(f.buf), label: f.name });
+  if (f.kind === 'magnet') {
+    askAddPath({ kind: 'magnet', uri: f.uri, label: f.uri.length > 90 ? f.uri.slice(0, 90) + '…' : f.uri });
+  } else {
+    log('Получен торрент-файл: ' + f.name);
+    askAddPath({ kind: 'buffer', buf: new Uint8Array(f.buf), label: f.name });
+  }
 });
 $('#openFolderBtn').onclick = () => window.api.openFolder();
 

@@ -20,6 +20,8 @@
       <input id="search" type="text" placeholder="Поиск… (/)" />
       <button id="aboutBtn" title="О программе">ⓘ</button>
       <button id="settingsBtn" title="Настройки">⚙</button>
+      <button id="pauseAllBtn" title="Остановить все торренты">⏸</button>
+      <button id="resumeAllBtn" title="Запустить все торренты">▶</button>
     </div>
     <div class="add-row">
       <input id="magnet" type="text" placeholder="Вставьте magnet-ссылку или перетащите .torrent файл в окно… (Ctrl+L)" />
@@ -57,7 +59,7 @@
         <input id="setUpdateRepo" type="text" placeholder="например: denuser/kde-torrent" />
       </div>
       <div class="setting">
-        <label>Открывать .torrent файлы в KDE Torrent</label>
+        <label>Открывать .torrent файлы и magnet-ссылки в KDE Torrent</label>
         <input id="setFileAssoc" type="checkbox" />
       </div>
       <button id="saveSettingsBtn" class="primary">Сохранить</button>
@@ -70,7 +72,7 @@
         <tr>
           <th data-k="name">Имя</th><th data-k="length">Размер</th><th data-k="progress">Прогресс</th>
           <th data-k="downloadSpeed">↓ Скорость</th><th data-k="uploadSpeed">↑ Скорость</th>
-          <th data-k="numPeers">Пиры</th><th data-k="status">Статус</th><th></th>
+          <th data-k="numPeers">Пиры</th><th data-k="eta">Осталось</th><th data-k="status">Статус</th><th></th>
         </tr>
       </thead>
       <tbody id="torrentList"></tbody>
