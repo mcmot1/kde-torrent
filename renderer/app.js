@@ -269,6 +269,12 @@ $('#addFileBtn').onclick = async () => {
   if (res.ok) askAddPath({ kind: 'buffer', buf: res.buf, label: res.name });
   else if (res.error !== 'cancelled') log('Ошибка: ' + res.error);
 };
+
+// .torrent файл, открытый через ассоциацию (двойной клик / «Открыть с помощью»)
+window.api.onOpenTorrentFile((f) => {
+  log('Получен торрент-файл: ' + f.name);
+  askAddPath({ kind: 'buffer', buf: new Uint8Array(f.buf), label: f.name });
+});
 $('#openFolderBtn').onclick = () => window.api.openFolder();
 
 $('#seedBtn').onclick = async () => {

@@ -39,6 +39,45 @@ function logCrash(kind, e) {
 process.on('uncaughtException', (e) => logCrash('uncaughtException', e));
 process.on('unhandledRejection', (e) => logCrash('unhandledRejection', e));
 
+// ---------- single instance: второй запуск (например, двойной клик по
+// .torrent-файлу) передаёт файл уже работающей копии, а не плодит второй
+// клиент с общими state.json и папкой загрузки ----------
+const gotInstanceLock = app.requestSingleInstanceLock();
+if (!gotInstanceLock) app.quit();
+
+// .torrent файлы, переданные в командной строке (ассоциация файлов).
+// Отдаём их renderer'у — тот покажет обычный диалог выбора папки загрузки.
+const pendingOpenFiles = [];
+let rendererReady = false;
+function torrentPathsFromArgv(argv) {
+  return argv.filter((a) => typeof a === 'string' && a.toLowerCase().endsWith('.torrent') && fs.existsSync(a));
+}
+function offerTorrentFiles(paths) {
+  for (const p of paths) {
+    try {
+      pendingOpenFiles.push({ name: path.basename(p), buf: fs.readFileSync(p) });
+      appLog('Торрент-файл из командной строки: ' + p);
+    } catch (e) {
+      appLog('Не удалось прочитать торрент-файл ' + p + ': ' + e.message);
+    }
+  }
+  flushPendingFiles();
+}
+function flushPendingFiles() {
+  if (!rendererReady || !win || win.isDestroyed()) return;
+  while (pendingOpenFiles.length) win.webContents.send('open-torrent-file', pendingOpenFiles.shift());
+}
+if (gotInstanceLock) {
+  app.on('second-instance', (_e, argv) => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+    offerTorrentFiles(torrentPathsFromArgv(argv));
+  });
+}
+
 // fs-native-extensions ships a native .node binding that HARD-crashes under
 // Electron's Node ABI (exit 127, not a catchable JS error). WebTorrent pulls it
 // via random-access-file, which already has safe fallbacks when the module is
@@ -411,6 +450,7 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.webContents.on('did-finish-load', () => { rendererReady = true; flushPendingFiles(); });
   // persist window bounds (debounced)
   let saveTimer = null;
   const saveBounds = () => {
@@ -459,6 +499,7 @@ function rescanWatchFolder() {
 // ---------- IPC & startup ----------
 
 app.whenReady().then(async () => {
+  if (!gotInstanceLock) return; // вторая копия — уже выходит
   appLog('READY');
   userDataDir = app.getPath('userData');
   fs.mkdirSync(userDataDir, { recursive: true });
@@ -598,6 +639,7 @@ app.whenReady().then(async () => {
 
   createWindow();
   appLog('WINDOW OK');
+  offerTorrentFiles(torrentPathsFromArgv(process.argv)); // запуск с .torrent файлом
   createTray();
   appLog('TRAY OK');
   setupUpdates();

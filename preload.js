@@ -25,4 +25,5 @@ contextBridge.exposeInMainWorld('api', {
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
   onTorrents: (cb) => ipcRenderer.on('torrents', (_e, data) => cb(data)),
   onLog: (cb) => ipcRenderer.on('log', (_e, msg) => cb(msg)),
+  onOpenTorrentFile: (cb) => ipcRenderer.on('open-torrent-file', (_e, f) => cb(f)),
 });
