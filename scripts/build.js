@@ -24,12 +24,16 @@ const outDir = path.join(os.tmpdir(), 'kdetorrent-dist');
 const distDir = path.join(__dirname, '..', 'dist');
 
 const { build, Platform, Arch } = require('electron-builder');
+const { prepareStaging } = require('./obfuscate');
 
-build({
-  targets: Platform.WINDOWS.createTarget('nsis', Arch.x64),
-  publish: 'never',
-  config: { directories: { output: outDir } },
-})
+// Собираем не из репозитория, а из staging-копии с обфусцированным JS —
+// исходники в main.js/renderer не попадают в app.asar.
+prepareStaging()
+  .then((appDir) => build({
+    targets: Platform.WINDOWS.createTarget('nsis', Arch.x64),
+    publish: 'never',
+    config: { directories: { app: appDir, output: outDir } },
+  }))
   .then((artifacts) => {
     fs.mkdirSync(distDir, { recursive: true });
     const exes = artifacts.filter((a) => a.endsWith('.exe'));

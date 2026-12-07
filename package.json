@@ -1,6 +1,6 @@
 {
   "name": "kde-torrent",
-  "version": "0.4.17",
+  "version": "0.4.18",
   "description": "Desktop torrent client (Electron + WebTorrent)",
   "main": "main.js",
   "scripts": {
@@ -14,6 +14,7 @@
     "productName": "KDE Torrent",
     "npmRebuild": false,
     "electronDist": "node_modules/electron/dist",
+    "electronLanguages": ["ru", "en"],
     "directories": {
       "output": "dist"
     },
@@ -24,7 +25,8 @@
       "renderer/**",
       "assets/**",
       "CHANGELOG.md",
-      "package.json"
+      "package.json",
+      "!**/*.map"
     ],
     "win": {
       "target": "nsis",
