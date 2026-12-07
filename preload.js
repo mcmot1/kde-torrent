@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('api', {
   settingsGet: () => ipcRenderer.invoke('settings-get'),
   settingsSet: (patch) => ipcRenderer.invoke('settings-set', patch),
   browseDir: () => ipcRenderer.invoke('browse-dir'),
+  fileAssocGet: () => ipcRenderer.invoke('file-assoc-get'),
+  fileAssocSet: (enable) => ipcRenderer.invoke('file-assoc-set', enable),
   about: () => ipcRenderer.invoke('about'),
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
   onTorrents: (cb) => ipcRenderer.on('torrents', (_e, data) => cb(data)),

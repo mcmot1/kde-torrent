@@ -357,7 +357,12 @@ $('#saveSettingsBtn').onclick = async () => {
     updateRepo: $('#setUpdateRepo').value.trim(),
   };
   await window.api.settingsSet(patch);
-  log('Настройки сохранены');
+  const faWant = $('#setFileAssoc').checked;
+  const fa = await window.api.fileAssocSet(faWant);
+  $('#setFileAssoc').checked = fa.state; // показываем реальное состояние
+  if (fa.state === faWant) log('Настройки сохранены');
+  else if (fa.blocked) log('Настройки сохранены. Windows открывает .torrent другой программой — подтвердите выбор KDE Torrent в системном диалоге');
+  else log('Настройки сохранены, но ассоциацию .torrent изменить не удалось');
 };
 window.api.settingsGet().then((s) => {
   $('#setDownloadDir').value = s.downloadDir || '';
@@ -367,6 +372,7 @@ window.api.settingsGet().then((s) => {
   $('#setUpLimit').value = s.upLimit || 0;
   $('#setUpdateRepo').value = s.updateRepo || '';
 });
+window.api.fileAssocGet().then((v) => { $('#setFileAssoc').checked = v; });
 
 // ---------- filters / search / sorting ----------
 document.querySelectorAll('#filters button').forEach((b) => {

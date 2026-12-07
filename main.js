@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const { execFile } = require('child_process');
 
 const MEDIA_EXT = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'mpg', 'mpeg', 'mp3', 'flac', 'ogg', 'wav', 'm4a', 'm4b'];
 const MIME = {
@@ -496,6 +497,100 @@ function rescanWatchFolder() {
   fresh.forEach((p) => { watchKnown.add(p); addTorrent(p); });
 }
 
+// ---------- .torrent file association (per-user HKCU, без прав админа) ----------
+// Установщик пишет регистрацию в HKLM; переключатель в настройках управляет
+// per-user переопределением в HKCU\Software\Classes (оно важнее HKLM) и
+// сбрасывает UserChoice — выбор пользователя в Windows важнее любой
+// регистрации, без его сброса двойной клик может открывать другую программу.
+const ASSOC_PROGID = 'Torrent File';
+const USERCHOICE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.torrent\\UserChoice';
+
+function reg(args) {
+  return new Promise((resolve) => {
+    execFile('reg', args, { windowsHide: true }, (err, stdout) => resolve({ ok: !err, out: String(stdout || '') }));
+  });
+}
+function regDefaultValue(out) {
+  const m = out.match(/REG_SZ\s+(.*)/);
+  return m ? m[1].trim() : '';
+}
+// эффективное состояние: если задан UserChoice — решает он, иначе HKCR
+async function getFileAssoc() {
+  try {
+    const uc = await reg(['query', USERCHOICE_KEY, '/v', 'ProgId']);
+    if (uc.ok) {
+      const m = uc.out.match(/ProgId\s+REG_SZ\s+(.+)/);
+      return !!m && m[1].trim().toLowerCase() === ASSOC_PROGID.toLowerCase();
+    }
+    const q = await reg(['query', 'HKCR\\.torrent', '/ve']);
+    const progid = q.ok ? regDefaultValue(q.out) : '';
+    if (!progid) return false;
+    const c = await reg(['query', `HKCR\\${progid}\\shell\\open\\command`, '/ve']);
+    return c.ok && c.out.toLowerCase().includes(path.basename(process.execPath).toLowerCase());
+  } catch { return false; }
+}
+async function setFileAssoc(enable) {
+  if (enable) {
+    const exe = process.execPath;
+    const cmd = app.isPackaged ? `"${exe}" "%1"` : `"${exe}" "${app.getAppPath()}" "%1"`;
+    await reg(['add', 'HKCU\\Software\\Classes\\.torrent', '/ve', '/d', ASSOC_PROGID, '/f']);
+    await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}`, '/ve', '/d', 'Торрент-файл', '/f']);
+    await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}\\DefaultIcon`, '/ve', '/d', `"${exe}",0`, '/f']);
+    await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}\\shell\\open`, '/ve', '/d', 'Open with KDE Torrent', '/f']);
+    await reg(['add', `HKCU\\Software\\Classes\\${ASSOC_PROGID}\\shell\\open\\command`, '/ve', '/d', cmd, '/f']);
+    // UserChoice (запомненный выбор пользователя) важнее регистрации;
+    // на новых Windows ключ защищён ACL — тогда предлагаем системный диалог
+    await reg(['delete', USERCHOICE_KEY, '/f']);
+  } else {
+    await reg(['delete', 'HKCU\\Software\\Classes\\.torrent', '/f']);
+    await reg(['delete', `HKCU\\Software\\Classes\\${ASSOC_PROGID}`, '/f']);
+    // UserChoice трогаем, только если он указывает на нас
+    const uc = await reg(['query', USERCHOICE_KEY, '/v', 'ProgId']);
+    if (uc.ok && uc.out.toLowerCase().includes(ASSOC_PROGID.toLowerCase())) {
+      await reg(['delete', USERCHOICE_KEY, '/f']);
+    }
+    // HKLM-регистрацию установщика без прав админа не удалить — маскируем
+    // пустым значением в HKCU (per-user переопределение важнее HKLM)
+    if (await getFileAssoc()) {
+      await reg(['delete', 'HKLM\\SOFTWARE\\Classes\\.torrent', '/f']);
+      await reg(['delete', `HKLM\\SOFTWARE\\Classes\\${ASSOC_PROGID}`, '/f']);
+      if (await getFileAssoc()) {
+        await reg(['add', 'HKCU\\Software\\Classes\\.torrent', '/ve', '/d', '', '/f']);
+      }
+    }
+  }
+  const state = await getFileAssoc();
+  const blocked = enable && !state; // регистрация есть, но UserChoice держит чужую программу
+  appLog('Ассоциация .torrent: ' + (state ? 'включена' : blocked ? 'зарегистрирована, но перекрыта выбором Windows' : 'выключена'));
+  if (blocked) offerOpenWithDialog();
+  return { state, blocked };
+}
+
+// Системный диалог «Открыть с помощью» — единственный поддерживаемый Windows
+// способ сменить UserChoice без прав админа: пользователь сам выбирает
+// KDE Torrent и «Всегда», Windows записывает выбор с валидным хешем.
+let openWithOffered = false;
+async function offerOpenWithDialog() {
+  if (openWithOffered || !win || win.isDestroyed()) return;
+  openWithOffered = true;
+  try {
+    const r = await dialog.showMessageBox(win, {
+      type: 'info', title: 'Ассоциация .torrent',
+      message: 'Файлы .torrent сейчас открывает другая программа',
+      detail: 'Регистрация KDE Torrent добавлена, но Windows запомнила другой выбор. ' +
+        'В системном диалоге выберите KDE Torrent и нажмите «Всегда».',
+      buttons: ['Открыть диалог выбора', 'Позже'],
+    });
+    if (r.response === 0) {
+      // диалогу нужен реальный файл с расширением .torrent
+      const sample = path.join(os.tmpdir(), 'kde-torrent-assoc.torrent');
+      try { if (!fs.existsSync(sample)) fs.writeFileSync(sample, ''); } catch { /* ignore */ }
+      execFile('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', sample], { windowsHide: true }, () => {});
+    }
+  } catch { /* ignore */ }
+  openWithOffered = false;
+}
+
 // ---------- IPC & startup ----------
 
 app.whenReady().then(async () => {
@@ -607,8 +702,9 @@ app.whenReady().then(async () => {
     saveJSON(settingsFile, settings);
     if (settings.downloadDir) fs.mkdirSync(downloadDir(), { recursive: true });
     if (client) {
-      client.setDownloadLimit((settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1);
-      client.setUploadLimit((settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1);
+      // WebTorrent 3.x: throttleDownload/throttleUpload (setDownloadLimit не существует)
+      client.throttleDownload((settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1);
+      client.throttleUpload((settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1);
     }
     return { ...settings, downloadDir: downloadDir() };
   });
@@ -616,6 +712,8 @@ app.whenReady().then(async () => {
     const res = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     return res.canceled ? null : res.filePaths[0];
   });
+  ipcMain.handle('file-assoc-get', () => getFileAssoc());
+  ipcMain.handle('file-assoc-set', (_e, enable) => setFileAssoc(!!enable));
   ipcMain.handle('about', () => {
     let changelog = '';
     try { changelog = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch { /* ignore */ }
