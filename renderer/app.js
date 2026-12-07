@@ -214,21 +214,60 @@ $('#peersToggle').onclick = () => setPeersOpen(!ui.peersOpen);
 if (ui.peersOpen) setPeersOpen(true);
 
 // ---------- actions ----------
+// Диалог добавления: предлагает папку загрузки по умолчанию, пользователь
+// подтверждает или меняет путь. Несколько файлов разом — очередь.
+const addQueue = [];
+let pendingAdd = null; // { kind: 'magnet'|'buffer', uri?, buf?, label }
+function askAddPath(pending) {
+  if (!pendingAdd && !addQueue.length) $('#addPath').value = ''; // новая порция — путь по умолчанию
+  addQueue.push(pending);
+  if (!pendingAdd) nextAdd();
+}
+async function nextAdd() {
+  pendingAdd = addQueue.shift() || null;
+  const cur = pendingAdd;
+  if (!cur) { $('#addModal').classList.add('hidden'); return; }
+  $('#addWhat').textContent = cur.label + (addQueue.length ? ` (в очереди ещё: ${addQueue.length})` : '');
+  if (!$('#addPath').value) {
+    const s = await window.api.settingsGet();
+    if (pendingAdd !== cur) return; // диалог закрыли/сменили, пока ждали настройки
+    $('#addPath').value = s.downloadDir;
+  }
+  if (pendingAdd !== cur) return;
+  $('#addModal').classList.remove('hidden');
+}
+$('#addBrowse').onclick = async () => {
+  const dir = await window.api.browseDir();
+  if (dir) $('#addPath').value = dir;
+};
+$('#addConfirm').onclick = async () => {
+  const p = pendingAdd;
+  const dir = $('#addPath').value.trim();
+  nextAdd(); // закрываем диалог сразу, добавление идёт в фоне
+  if (!p) return;
+  log('Добавление торрента…');
+  const res = p.kind === 'magnet'
+    ? await window.api.addMagnet(p.uri, dir || undefined)
+    : await window.api.addBuffer(p.buf, dir || undefined);
+  log(res.ok ? (res.dup ? 'Уже добавлен' : 'Торрент добавлен') : 'Ошибка: ' + res.error);
+  refresh();
+};
+$('#addCancel').onclick = () => nextAdd(); // пропустить текущий
+$('#addClose').onclick = () => { addQueue.length = 0; nextAdd(); }; // отменить всё
+
 $('#addMagnetBtn').onclick = addMagnet;
 $('#magnet').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMagnet(); });
-async function addMagnet() {
+function addMagnet() {
   const uri = $('#magnet').value.trim();
   if (!uri.startsWith('magnet:')) { log('Это не magnet-ссылка'); return; }
   $('#magnet').value = '';
-  log('Добавление торрента…');
-  const res = await window.api.addMagnet(uri);
-  log(res.ok ? (res.dup ? 'Уже добавлен' : 'Торрент добавлен') : 'Ошибка: ' + res.error);
-  refresh();
+  askAddPath({ kind: 'magnet', uri, label: uri.length > 90 ? uri.slice(0, 90) + '…' : uri });
 }
 
 $('#addFileBtn').onclick = async () => {
-  const res = await window.api.addFile();
-  if (res.ok) { log(res.dup ? 'Уже добавлен' : 'Торрент добавлен'); refresh(); }
+  const res = await window.api.pickTorrentFile();
+  if (res.ok) askAddPath({ kind: 'buffer', buf: res.buf, label: res.name });
+  else if (res.error !== 'cancelled') log('Ошибка: ' + res.error);
 };
 $('#openFolderBtn').onclick = () => window.api.openFolder();
 
@@ -356,22 +395,19 @@ document.addEventListener('drop', async (e) => {
   dragCounter = 0; overlay.classList.add('hidden');
   const text = e.dataTransfer.getData('text');
   if (text && text.startsWith('magnet:')) {
-    const res = await window.api.addMagnet(text);
-    log(res.ok ? (res.dup ? 'Уже добавлен' : 'Торрент добавлен') : 'Ошибка: ' + res.error);
-    return refresh();
+    askAddPath({ kind: 'magnet', uri: text, label: text.length > 90 ? text.slice(0, 90) + '…' : text });
+    return;
   }
   for (const file of e.dataTransfer.files) {
     if (file.name.toLowerCase().endsWith('.torrent')) {
       try {
         const buf = new Uint8Array(await file.arrayBuffer());
-        const res = await window.api.addBuffer(Array.from(buf));
-        log(res.ok ? (res.dup ? 'Уже добавлен: ' : 'Торрент добавлен: ') + file.name : 'Ошибка: ' + res.error);
+        askAddPath({ kind: 'buffer', buf, label: file.name });
       } catch (err) {
         log('Ошибка добавления: ' + err.message);
       }
     }
   }
-  refresh();
 });
 
 // ---------- hotkeys ----------
@@ -379,6 +415,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/' && document.activeElement !== $('#search')) { e.preventDefault(); $('#search').focus(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); $('#magnet').focus(); }
   if (e.key === 'Escape') {
+    if (!$('#addModal').classList.contains('hidden')) { nextAdd(); return; }
     if (!$('#removeModal').classList.contains('hidden')) { closeRemove(); return; }
     if (!$('#aboutModal').classList.contains('hidden')) { $('#aboutModal').classList.add('hidden'); return; }
     $('#search').value = ''; ui.search = ''; saveUi(); render(lastData); $('#search').blur();

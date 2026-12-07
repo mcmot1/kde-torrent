@@ -1,9 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
-  addMagnet: (uri) => ipcRenderer.invoke('add-magnet', uri),
-  addBuffer: (buf) => ipcRenderer.invoke('add-buffer', buf),
-  addFile: () => ipcRenderer.invoke('add-file'),
+  addMagnet: (uri, path) => ipcRenderer.invoke('add-magnet', { uri, path }),
+  addBuffer: (buf, path) => ipcRenderer.invoke('add-buffer', { buf, path }),
+  pickTorrentFile: () => ipcRenderer.invoke('pick-torrent-file'),
   pause: (hash) => ipcRenderer.invoke('pause', hash),
   resume: (hash) => ipcRenderer.invoke('resume', hash),
   remove: (hash, deleteFiles) => ipcRenderer.invoke('remove', { hash, deleteFiles }),

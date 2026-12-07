@@ -158,7 +158,13 @@ function deselected(hash) {
 }
 function saveState() {
   if (!client || !stateFile) return;
-  saveJSON(stateFile, { magnets: client.torrents.map((t) => t.magnetURI).filter(Boolean) });
+  saveJSON(stateFile, {
+    // magnets — для совместимости со старым форматом; entries — с папкой загрузки
+    magnets: client.torrents.map((t) => t.magnetURI).filter(Boolean),
+    entries: client.torrents
+      .map((t) => ({ magnet: t.magnetURI, path: t.path }))
+      .filter((e) => e.magnet),
+  });
 }
 
 // ---------- webtorrent ----------
@@ -238,7 +244,7 @@ function listPeers(hash) {
   return out;
 }
 
-async function addTorrent(source, timeoutMs = 15000) {
+async function addTorrent(source, { timeoutMs = 15000, path: customPath } = {}) {
   const c = await getClient();
   // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
   // Convert a .torrent file path into its raw bytes.
@@ -250,6 +256,10 @@ async function addTorrent(source, timeoutMs = 15000) {
       return { ok: false, error: 'Не удалось прочитать файл: ' + source };
     }
   }
+  const dlPath = customPath || downloadDir();
+  try { fs.mkdirSync(dlPath, { recursive: true }); } catch (e) {
+    return { ok: false, error: 'Не удалось создать папку загрузки: ' + e.message };
+  }
   // NOTE: client.get() is ASYNC in WebTorrent 3.x — without await it returns a
   // Promise (always truthy), which used to make every add a false "duplicate".
   let existing = null;
@@ -259,7 +269,7 @@ async function addTorrent(source, timeoutMs = 15000) {
     let done = false;
     const finish = (res) => { if (!done) { done = true; resolve(res); } };
     let t;
-    try { t = c.add(input, { path: downloadDir() }); } catch (e) { return finish({ ok: false, error: e.message }); }
+    try { t = c.add(input, { path: dlPath }); } catch (e) { return finish({ ok: false, error: e.message }); }
     t.on('metadata', () => { applySelections(t); send('torrents', listTorrents()); saveState(); });
     t.on('done', () => {
       send('torrents', listTorrents());
@@ -307,9 +317,10 @@ async function recheckTorrent(hash) {
   if (!t) return { ok: false, error: 'Торрент не найден' };
   const magnet = t.magnetURI;
   const name = t.name || magnet;
+  const savePath = t.path; // сохраняем исходную папку загрузки
   await new Promise((r) => c.remove(hash, { destroyStore: false }, r));
   send('torrents', listTorrents());
-  const res = await addTorrent(magnet, 30 * 60 * 1000); // большие раздачи проверяются долго
+  const res = await addTorrent(magnet, { timeoutMs: 30 * 60 * 1000, path: savePath }); // большие раздачи проверяются долго
   if (res.ok) send('log', 'Проверка торрента завершена: ' + name);
   return res;
 }
@@ -456,14 +467,19 @@ app.whenReady().then(async () => {
   settings = { ...settings, ...loadJSON(settingsFile, {}) };
   fs.mkdirSync(downloadDir(), { recursive: true });
 
-  ipcMain.handle('add-magnet', (_e, uri) => addTorrent(uri));
-  ipcMain.handle('add-buffer', (_e, buf) => addTorrent(Buffer.from(buf)));
-  ipcMain.handle('add-file', async () => {
+  ipcMain.handle('add-magnet', (_e, { uri, path: dlPath }) => addTorrent(uri, { path: dlPath }));
+  ipcMain.handle('add-buffer', (_e, { buf, path: dlPath }) => addTorrent(Buffer.from(buf), { path: dlPath }));
+  ipcMain.handle('pick-torrent-file', async () => {
     const res = await dialog.showOpenDialog(win, {
       filters: [{ name: 'Torrent files', extensions: ['torrent'] }], properties: ['openFile'],
     });
     if (res.canceled || !res.filePaths[0]) return { ok: false, error: 'cancelled' };
-    return addTorrent(res.filePaths[0]);
+    try {
+      const p = res.filePaths[0];
+      return { ok: true, name: path.basename(p), buf: fs.readFileSync(p) };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
   });
   ipcMain.handle('pause', (_e, hash) => setPaused(hash, true));
   ipcMain.handle('resume', (_e, hash) => setPaused(hash, false));
@@ -587,9 +603,12 @@ app.whenReady().then(async () => {
   setupUpdates();
   appLog('UPDATES OK');
 
-  // restore torrents from previous session
+  // restore torrents from previous session (entries — с папками загрузки)
   const saved = loadJSON(stateFile, { magnets: [] });
-  for (const m of saved.magnets || []) addTorrent(m).catch(() => {});
+  const entries = Array.isArray(saved.entries) && saved.entries.length
+    ? saved.entries
+    : (saved.magnets || []).map((m) => ({ magnet: m }));
+  for (const e of entries) addTorrent(e.magnet, { path: e.path }).catch(() => {});
 
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);
