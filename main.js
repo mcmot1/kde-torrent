@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const { pipeline } = require('stream');
 const { execFile } = require('child_process');
 
 const MEDIA_EXT = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'mpg', 'mpeg', 'mp3', 'flac', 'ogg', 'wav', 'm4a', 'm4b'];
@@ -60,7 +61,7 @@ function pendingItemsFromArgv(argv) {
   }
   return items;
 }
-function offerArgvItems(items) {
+function offerArgvItems(items, origin = 'из командной строки') {
   for (const it of items) {
     if (it.kind === 'magnet') {
       pendingOpenFiles.push({ kind: 'magnet', uri: it.uri });
@@ -68,7 +69,7 @@ function offerArgvItems(items) {
     } else {
       try {
         pendingOpenFiles.push({ kind: 'buffer', name: path.basename(it.path), buf: fs.readFileSync(it.path) });
-        appLog('Торрент-файл из командной строки: ' + it.path);
+        appLog('Торрент-файл ' + origin + ': ' + it.path);
       } catch (e) {
         appLog('Не удалось прочитать торрент-файл ' + it.path + ': ' + e.message);
       }
@@ -189,8 +190,9 @@ function setupUpdates() {
 }
 
 const pausedSet = new Set();           // infoHashes paused by user
+const awaitingFileSelection = new Set();
 const deselectedMap = new Map();       // infoHash -> Set(fileIndex)
-let watchKnown = new Set();            // watch folder files already seen
+let watchKnown = null;                 // watch folder files already seen
 let watchTimer = null;
 
 // ---------- settings & state ----------
@@ -219,7 +221,8 @@ function saveState() {
         magnet: t.magnetURI,
         path: t.path,
         paused: pausedSet.has(t.infoHash),
-        files: [...(deselectedMap.get(t.infoHash) || [])],
+        ...(awaitingFileSelection.has(t.infoHash) ? { awaitingFileSelection: true } : {}),
+        files: [...(deselectedMap.get(t.infoHash) || [])].sort((a, b) => a - b),
       }))
       .filter((e) => e.magnet),
   });
@@ -230,6 +233,7 @@ function saveState() {
 async function getClient() {
   if (client) return client;
   const mod = await import('webtorrent');
+  if (client) return client;
   const WebTorrent = mod.default || mod;
   client = new WebTorrent({
     maxConns: settings.maxConns || 55,
@@ -260,7 +264,8 @@ function appLog(msg) {
 appLog('MAIN START');
 
 function serialize(t) {
-  const des = deselected(t.infoHash);
+  const des = deselectedMap.get(t.infoHash) || new Set();
+  const selectedFiles = t.files.filter((_file, index) => !des.has(index));
   return {
     infoHash: t.infoHash,
     name: t.name || 'Получение метаданных…',
@@ -273,12 +278,14 @@ function serialize(t) {
     uploadSpeed: t.uploadSpeed,
     numPeers: t.numPeers,
     paused: pausedSet.has(t.infoHash),
+    awaitingFileSelection: awaitingFileSelection.has(t.infoHash),
     done: t.done,
-    eta: (!t.done && !pausedSet.has(t.infoHash) && t.downloadSpeed > 0 && isFinite(t.timeRemaining))
+    selectedDone: !t.done && selectedFiles.length > 0 && selectedFiles.every((f) => f.done),
+    eta: (!des.size && !t.done && !pausedSet.has(t.infoHash) && t.downloadSpeed > 0 && isFinite(t.timeRemaining))
       ? t.timeRemaining : Infinity,
     files: (t.files || []).map((f, i) => ({
       index: i, name: f.name, length: f.length, path: f.path,
-      selected: !des.has(i) && !pausedSet.has(t.infoHash),
+      selected: !des.has(i),
       playable: MEDIA_EXT.includes((f.name.split('.').pop() || '').toLowerCase()),
     })),
   };
@@ -304,12 +311,12 @@ function listPeers(hash) {
   return out;
 }
 
-async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused, deselected: desel } = {}) {
+async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused, deselected: desel, chooseFiles = false } = {}) {
   const c = await getClient();
   // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
   // Convert a .torrent file path into its raw bytes.
   let input = source;
-  if (typeof source === 'string' && !source.startsWith('magnet:')) {
+  if (typeof source === 'string' && !/^magnet:/i.test(source)) {
     try {
       input = fs.readFileSync(source);
     } catch {
@@ -333,17 +340,37 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused,
   // Promise (always truthy), which used to make every add a false "duplicate".
   let existing = null;
   try { existing = await c.get(input); } catch { /* not found */ }
-  if (existing) return { ok: true, infoHash: existing.infoHash, dup: true };
+  if (existing) return { ok: true, infoHash: existing.infoHash, dup: true, torrent: serialize(existing) };
   return new Promise((resolve) => {
     let done = false;
+    let waitingForSelection = false;
     const finish = (res) => { if (!done) { done = true; resolve(res); } };
     let t;
-    try { t = c.add(input, { path: dlPath }); } catch (e) { return finish({ ok: false, error: e.message }); }
+    try { t = c.add(input, { path: dlPath, deselect: true }); } catch (e) { return finish({ ok: false, error: e.message }); }
     // восстановленное состояние (пауза/выбор файлов) применится в applySelections на metadata
     const seedHash = srcHash || t.infoHash;
     if (seedHash && paused) pausedSet.add(seedHash);
-    if (seedHash && Array.isArray(desel) && desel.length) deselectedMap.set(seedHash, new Set(desel.map(Number)));
-    t.on('metadata', () => { applySelections(t); send('torrents', listTorrents()); saveState(); });
+    if (seedHash && Array.isArray(desel)) deselectedMap.set(seedHash, new Set(desel.map(Number)));
+    t.on('metadata', () => {
+      if (Array.isArray(t.so) && !deselectedMap.has(t.infoHash)) {
+        const included = new Set(t.so);
+        deselectedMap.set(t.infoHash, new Set(t.files.map((_f, i) => i).filter((i) => !included.has(i))));
+      }
+      applySelections(t);
+      send('torrents', listTorrents());
+      saveState();
+      if (chooseFiles) {
+        clearTimeout(timer);
+        finish({ ok: true, infoHash: t.infoHash, torrent: serialize(t) });
+      }
+    });
+    t.once('infoHash', () => {
+      if (!chooseFiles) return;
+      awaitingFileSelection.add(t.infoHash);
+      pausedSet.add(t.infoHash);
+      waitingForSelection = true;
+      saveState();
+    });
     t.on('done', () => {
       send('torrents', listTorrents());
       saveState();
@@ -352,27 +379,41 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused,
       }
     });
     t.on('error', (e) => {
+      if (waitingForSelection && awaitingFileSelection.has(t.infoHash)) {
+        awaitingFileSelection.delete(t.infoHash);
+        pausedSet.delete(t.infoHash);
+        deselectedMap.delete(t.infoHash);
+        saveState();
+      }
       send('log', 'Ошибка торрента: ' + e.message);
       finish({ ok: false, error: e.message });
     });
     t.on('ready', () => finish({ ok: true, infoHash: t.infoHash }));
-    setTimeout(() => finish({ ok: false, error: 'Таймаут ожидания торрента' }), timeoutMs);
+    const timer = setTimeout(() => finish({ ok: false, infoHash: t.infoHash, error: 'Таймаут ожидания торрента' }), timeoutMs);
+    timer.unref();
+    t.once('ready', () => clearTimeout(timer));
+    t.once('close', () => {
+      clearTimeout(timer);
+      finish({ ok: false, error: 'Торрент закрыт' });
+    });
   });
 }
 
 // Re-apply paused / deselected state when metadata becomes available
 function applySelections(t) {
-  if (!t.files || !t.files.length) return;
+  if (!t.pieces?.length) return;
   const des = deselected(t.infoHash);
-  if (pausedSet.has(t.infoHash)) {
-    t.files.forEach((f) => f.deselect());
-  } else {
-    t.files.forEach((f, i) => { if (des.has(i)) f.deselect(); else f.select(); });
-  }
+  // Соседние файлы могут делить один кусок. Перестраиваем общий набор
+  // кусков, сохраняя независимые запросы встроенного плеера.
+  t.deselect(0, t.pieces.length - 1);
+  if (pausedSet.has(t.infoHash)) return;
+  if (!des.size) t.select(0, t.pieces.length - 1);
+  else t.files.forEach((f, i) => { if (!des.has(i)) f.select(); });
 }
 
 async function setPaused(hash, paused) {
   const t = client && (await client.get(hash));
+  if (!t || awaitingFileSelection.has(hash)) return listTorrents();
   if (paused) pausedSet.add(hash); else pausedSet.delete(hash);
   if (t) applySelections(t);
   saveState(); // пауза должна переживать перезапуск
@@ -389,12 +430,12 @@ async function recheckTorrent(hash) {
   const c = await getClient();
   const t = await c.get(hash); // client.get() асинхронный — не забывать await
   if (!t) return { ok: false, error: 'Торрент не найден' };
-  const magnet = t.magnetURI;
-  const name = t.name || magnet;
+  const source = t.torrentFile || t.magnetURI;
+  const name = t.name || t.magnetURI;
   const savePath = t.path; // сохраняем исходную папку загрузки
   await new Promise((r) => c.remove(hash, { destroyStore: false }, r));
   send('torrents', listTorrents());
-  const res = await addTorrent(magnet, { timeoutMs: 30 * 60 * 1000, path: savePath }); // большие раздачи проверяются долго
+  const res = await addTorrent(source, { timeoutMs: 30 * 60 * 1000, path: savePath }); // большие раздачи проверяются долго
   if (res.ok) send('log', 'Проверка торрента завершена: ' + name);
   return res;
 }
@@ -404,18 +445,30 @@ async function recheckTorrent(hash) {
 function startStreamServer() {
   if (streamServer) return;
   streamServer = http.createServer(async (req, res) => {
-    const m = req.url.match(/^\/stream\/([a-f0-9]+)\/(\d+)/i);
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD' });
+      return res.end();
+    }
+    const m = req.url.match(/^\/stream\/([a-f0-9]{40})\/(\d+)$/i);
     if (!m) { res.statusCode = 404; return res.end(); }
     const t = client && (await client.get(m[1]));
     const f = t && t.files && t.files[Number(m[2])];
-    if (!f) { res.statusCode = 404; return res.end(); }
+    if (!f || awaitingFileSelection.has(t.infoHash)) { res.statusCode = 404; return res.end(); }
     const ext = (f.name.split('.').pop() || '').toLowerCase();
     const type = MIME[ext] || 'application/octet-stream';
     let start = 0, end = f.length - 1, status = 200;
-    const range = req.headers.range && req.headers.range.match(/^bytes=(\d+)-(\d*)$/);
-    if (range) {
-      start = Number(range[1]);
-      if (range[2] !== '') end = Math.min(Number(range[2]), f.length - 1);
+    const range = req.method === 'GET' && req.headers.range?.match(/^bytes=(\d*)-(\d*)$/i);
+    if (range && (range[1] || range[2])) {
+      if (range[1]) {
+        start = Number(range[1]);
+        if (range[2]) end = Math.min(Number(range[2]), end);
+      } else {
+        start = Math.max(0, f.length - Number(range[2]));
+      }
+      if (start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${f.length}`, 'Accept-Ranges': 'bytes' });
+        return res.end();
+      }
       status = 206;
     }
     res.writeHead(status, {
@@ -424,8 +477,10 @@ function startStreamServer() {
       'Accept-Ranges': 'bytes',
       ...(status === 206 ? { 'Content-Range': `bytes ${start}-${end}/${f.length}` } : {}),
     });
-    if (req.method === 'HEAD') return res.end();
-    f.createReadStream({ start, end }).pipe(res);
+    if (req.method === 'HEAD' || f.length === 0) return res.end();
+    pipeline(f.createReadStream({ start, end }), res, (error) => {
+      if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') appLog('Ошибка потока: ' + error.message);
+    });
   });
   streamServer.listen(0, '127.0.0.1', () => { streamPort = streamServer.address().port; });
 }
@@ -434,6 +489,7 @@ async function openPlayer(hash, index) {
   const t = client && (await client.get(hash));
   const f = t && t.files && t.files[index];
   if (!f) return { ok: false, error: 'Файл не найден' };
+  if (awaitingFileSelection.has(hash)) return { ok: false, error: 'Сначала подтвердите выбор файлов' };
   if (playerWin && !playerWin.isDestroyed()) playerWin.close();
   playerWin = new BrowserWindow({
     width: 960, height: 640, backgroundColor: '#000', title: f.name,
@@ -526,9 +582,17 @@ function rescanWatchFolder() {
     files = fs.readdirSync(settings.watchFolder).filter((n) => n.toLowerCase().endsWith('.torrent'));
   } catch { return; }
   const full = files.map((n) => path.join(settings.watchFolder, n));
-  const fresh = full.filter((p) => !watchKnown.has(p));
-  if (!watchKnown.size) { watchKnown = new Set(full); return; } // first scan: mark known, don't add
-  fresh.forEach((p) => { watchKnown.add(p); addTorrent(p); });
+  const fresh = watchKnown ? full.filter((p) => !watchKnown.has(p)) : [];
+  watchKnown = new Set(full);
+  if (!fresh.length) return;
+  offerArgvItems(fresh.map((p) => ({ kind: 'file', path: p })), 'из папки наблюдения');
+  if (win && !win.isDestroyed() && !win.isVisible()) {
+    try {
+      const notice = new Notification({ title: 'Новые торренты', body: 'Откройте KDE Torrent и выберите файлы для загрузки.' });
+      notice.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
+      notice.show();
+    } catch { /* уведомления могут быть недоступны */ }
+  }
 }
 
 // ---------- .torrent file association (per-user HKCU, без прав админа) ----------
@@ -652,8 +716,8 @@ app.whenReady().then(async () => {
   settings = { ...settings, ...loadJSON(settingsFile, {}) };
   fs.mkdirSync(downloadDir(), { recursive: true });
 
-  ipcMain.handle('add-magnet', (_e, { uri, path: dlPath }) => addTorrent(uri, { path: dlPath }));
-  ipcMain.handle('add-buffer', (_e, { buf, path: dlPath }) => addTorrent(Buffer.from(buf), { path: dlPath }));
+  ipcMain.handle('add-magnet', (_e, { uri, path: dlPath }) => addTorrent(uri, { path: dlPath, chooseFiles: true }));
+  ipcMain.handle('add-buffer', (_e, { buf, path: dlPath }) => addTorrent(Buffer.from(buf), { path: dlPath, chooseFiles: true }));
   ipcMain.handle('pick-torrent-file', async () => {
     const res = await dialog.showOpenDialog(win, {
       filters: [{ name: 'Torrent files', extensions: ['torrent'] }], properties: ['openFile'],
@@ -678,7 +742,7 @@ app.whenReady().then(async () => {
       });
       appLog('Торрент удалён' + (deleteFiles ? ' вместе с файлами' : '') + ': ' + (t.name || hash));
     }
-    pausedSet.delete(hash); deselectedMap.delete(hash);
+    pausedSet.delete(hash); deselectedMap.delete(hash); awaitingFileSelection.delete(hash);
     saveState();
     return listTorrents();
   });
@@ -693,13 +757,30 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('set-file', async (_e, { hash, index, selected }) => {
     const t = client && (await client.get(hash));
-    if (t && t.files && t.files[index]) {
+    if (t && Number.isInteger(index) && index >= 0 && index < t.files.length) {
       const des = deselected(hash);
-      if (selected) { des.delete(index); t.files[index].select(); }
-      else { des.add(index); t.files[index].deselect(); }
+      if (selected) des.delete(index);
+      else des.add(index);
+      applySelections(t);
       saveState(); // выбор файлов должен переживать перезапуск
     }
     return listTorrents();
+  });
+  ipcMain.handle('set-files', async (_e, { hash, selected }) => {
+    const t = client && (await client.get(hash));
+    if (!t || !t.files.length) return { ok: false, error: 'Список файлов недоступен' };
+    if (!Array.isArray(selected) || selected.some((i) => !Number.isInteger(i) || i < 0 || i >= t.files.length)) {
+      return { ok: false, error: 'Некорректный выбор файлов' };
+    }
+    const included = new Set(selected);
+    if (awaitingFileSelection.has(hash) && !included.size) {
+      return { ok: false, error: 'Выберите хотя бы один файл' };
+    }
+    deselectedMap.set(hash, new Set(t.files.map((_f, i) => i).filter((i) => !included.has(i))));
+    if (awaitingFileSelection.delete(hash)) pausedSet.delete(hash);
+    applySelections(t);
+    saveState();
+    return { ok: true, torrents: listTorrents() };
   });
   ipcMain.handle('log-msg', (_e, msg) => appLog('[UI] ' + String(msg)));
   ipcMain.handle('stats', () => {
@@ -748,6 +829,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('settings-get', () => ({ ...settings, downloadDir: downloadDir() }));
   ipcMain.handle('settings-set', (_e, patch) => {
+    if (patch.watchFolder !== undefined && patch.watchFolder !== settings.watchFolder) watchKnown = null;
     settings = { ...settings, ...patch };
     saveJSON(settingsFile, settings);
     if (settings.downloadDir) fs.mkdirSync(downloadDir(), { recursive: true });
@@ -818,7 +900,7 @@ app.whenReady().then(async () => {
     ? saved.entries
     : (saved.magnets || []).map((m) => ({ magnet: m }));
   for (const e of entries) {
-    addTorrent(e.magnet, { path: e.path, paused: e.paused, deselected: e.files }).catch(() => {});
+    addTorrent(e.magnet, { path: e.path, paused: e.paused, deselected: e.files, chooseFiles: e.awaitingFileSelection === true }).catch(() => {});
   }
 
   // watch folder scan

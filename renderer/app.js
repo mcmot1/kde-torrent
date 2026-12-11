@@ -34,7 +34,9 @@ function esc(s) {
 }
 function statusOf(t) {
   if (t.done) return ['Скачан', 'status-done', 3];
+  if (t.awaitingFileSelection) return ['Выбор файлов', 'status-paused', 2];
   if (t.paused) return ['Пауза', 'status-paused', 2];
+  if (t.selectedDone) return ['Выбранное скачано', 'status-done', 3];
   if (t.downloadSpeed > 0) return ['Скачивается', '', 0];
   return ['Ожидание', '', 1];
 }
@@ -43,9 +45,9 @@ function statusOf(t) {
 function visibleTorrents(torrents) {
   let ts = torrents.filter((t) => {
     if (ui.search && !t.name.toLowerCase().includes(ui.search.toLowerCase())) return false;
-    if (ui.filter === 'active') return !t.done && !t.paused;
+    if (ui.filter === 'active') return !t.done && !t.selectedDone && !t.paused;
     if (ui.filter === 'paused') return t.paused;
-    if (ui.filter === 'done') return t.done;
+    if (ui.filter === 'done') return t.done || (t.selectedDone && !t.paused);
     return true;
   });
   const k = ui.sortKey;
@@ -77,7 +79,7 @@ function render(data) {
     // NOTE: CSP запрещает inline-обработчики (onclick=...) — только data-action,
     // клики разбирает делегированный слушатель на tbody (см. ниже).
     const btn = t.paused
-      ? `<button data-action="resume" data-hash="${t.infoHash}" title="Возобновить">▶</button>`
+      ? `<button data-action="resume" data-hash="${t.infoHash}" title="Возобновить" ${t.awaitingFileSelection ? 'disabled' : ''}>▶</button>`
       : `<button data-action="pause" data-hash="${t.infoHash}" title="Пауза">⏸</button>`;
     const rows = [`<tr class="${t.done ? 'done' : ''}">
       <td class="name" title="${esc(t.name)}" data-action="toggleFiles" data-hash="${t.infoHash}">${esc(t.name)}</td>
@@ -89,6 +91,7 @@ function render(data) {
       <td>${fmtEta(t.eta)}</td>
       <td class="${cls}">${status}</td>
       <td class="row-actions">${btn}
+        <button data-action="chooseFiles" data-hash="${t.infoHash}" ${t.files.length ? '' : 'disabled'}>Файлы</button>
         <button data-action="recheck" data-hash="${t.infoHash}" title="Проверить (пересчитать хеши)">⟳</button>
         <button data-action="copyMagnet" data-hash="${t.infoHash}" title="Копировать magnet-ссылку">🔗</button>
         <button data-action="openFolder" data-hash="${t.infoHash}" title="Открыть папку загрузки">📂</button>
@@ -100,7 +103,7 @@ function render(data) {
           <input type="checkbox" ${f.selected ? 'checked' : ''} data-action="setFile" data-hash="${t.infoHash}" data-index="${f.index}" title="Качать" />
           <span class="fname">${esc(f.name)}</span>
           <span class="fsize">${fmtBytes(f.length)}</span>
-          ${f.playable ? `<button data-action="play" data-hash="${t.infoHash}" data-index="${f.index}" title="Смотреть/слушать">▶</button>` : ''}
+          ${f.playable && !t.awaitingFileSelection ? `<button data-action="play" data-hash="${t.infoHash}" data-index="${f.index}" title="Смотреть/слушать">▶</button>` : ''}
         </div>`).join('')}</div></td></tr>`);
     }
     return rows.join('');
@@ -113,6 +116,7 @@ list.addEventListener('click', (e) => {
   if (!el || el.type === 'checkbox') return; // чекбоксы — через change
   const { action, hash, index } = el.dataset;
   if (action === 'toggleFiles') toggleFiles(hash);
+  else if (action === 'chooseFiles') openFilePicker(lastData.torrents.find((t) => t.infoHash === hash));
   else if (action === 'copyMagnet') copyMagnet(hash);
   else if (action === 'recheck') recheck(hash);
   else if (action === 'openFolder') openTorrentFolder(hash);
@@ -131,6 +135,75 @@ window.act = async (action, hash) => {
 window.toggleFiles = (hash) => { expanded.has(hash) ? expanded.delete(hash) : expanded.add(hash); render(lastData); };
 window.setFile = async (hash, index, selected) => {
   render({ torrents: await window.api.setFile(hash, index, selected), global: lastData.global });
+};
+
+// ---------- file selection ----------
+let filePicker = null;
+const fileChoices = $('#filesChoices');
+function openFilePicker(torrent, onClose = null) {
+  if (!torrent?.files.length || filePicker) return false;
+  const resume = torrent.awaitingFileSelection;
+  filePicker = { torrent, resume, onClose, saving: false };
+  fileChoices.innerHTML = torrent.files.map((file) => `
+    <label class="file-item">
+      <input type="checkbox" value="${file.index}" ${file.selected ? 'checked' : ''} />
+      <span class="fname" title="${esc(file.path)}">${esc(file.path)}</span>
+      <span class="fsize">${fmtBytes(file.length)}</span>
+    </label>`).join('');
+  $('#filesApply').textContent = resume ? 'Загрузить выбранное' : 'Применить';
+  $('#filesCancel').textContent = resume ? 'Оставить на паузе' : 'Отмена';
+  $('#filesModal').classList.remove('hidden');
+  updateFileSummary();
+  fileChoices.querySelector('input').focus();
+  return true;
+}
+function selectedFileIndexes() {
+  return Array.from(fileChoices.querySelectorAll('input:checked'), (input) => Number(input.value));
+}
+function updateFileSummary() {
+  const { torrent, resume, saving } = filePicker;
+  const selected = selectedFileIndexes();
+  const bytes = selected.reduce((total, index) => total + torrent.files[index].length, 0);
+  $('#filesSummary').textContent = `${selected.length} из ${torrent.files.length} · ${fmtBytes(bytes)}`;
+  $('#filesApply').disabled = saving || (resume && !selected.length);
+  fileChoices.inert = saving;
+}
+function toggleFileChoices(checked) {
+  if (filePicker.saving) return;
+  fileChoices.querySelectorAll('input').forEach((input) => { input.checked = checked; });
+  updateFileSummary();
+}
+function closeFilePicker() {
+  if (!filePicker || filePicker.saving) return;
+  const { onClose, torrent } = filePicker;
+  filePicker = null;
+  $('#filesModal').classList.add('hidden');
+  if (onClose) onClose();
+  else if (!pendingAdd && addQueue.length) nextAdd();
+  else list.querySelector(`[data-action="chooseFiles"][data-hash="${torrent.infoHash}"]`)?.focus();
+}
+fileChoices.addEventListener('change', updateFileSummary);
+$('#filesSelectAll').onclick = () => toggleFileChoices(true);
+$('#filesClearAll').onclick = () => toggleFileChoices(false);
+$('#filesClose').onclick = closeFilePicker;
+$('#filesCancel').onclick = closeFilePicker;
+$('#filesApply').onclick = async () => {
+  const picker = filePicker;
+  const selected = selectedFileIndexes();
+  picker.saving = true;
+  updateFileSummary();
+  try {
+    const res = await window.api.setFiles(picker.torrent.infoHash, selected);
+    if (!res.ok) throw new Error(res.error);
+    render({ torrents: res.torrents, global: lastData.global });
+    log(picker.resume ? 'Торрент добавлен, загружаются выбранные файлы' : 'Выбор файлов сохранён');
+    picker.saving = false;
+    closeFilePicker();
+  } catch (e) {
+    picker.saving = false;
+    updateFileSummary();
+    $('#filesSummary').textContent = e.message;
+  }
 };
 window.play = (hash, index) => window.api.play(hash, index);
 window.copyMagnet = (hash) => {
@@ -241,10 +314,11 @@ if (ui.peersOpen) setPeersOpen(true);
 // подтверждает или меняет путь. Несколько файлов разом — очередь.
 const addQueue = [];
 let pendingAdd = null; // { kind: 'magnet'|'buffer', uri?, buf?, label }
+let waitingForFiles = false;
 function askAddPath(pending) {
   if (!pendingAdd && !addQueue.length) $('#addPath').value = ''; // новая порция — путь по умолчанию
   addQueue.push(pending);
-  if (!pendingAdd) nextAdd();
+  if (!pendingAdd && !filePicker) nextAdd();
 }
 async function nextAdd() {
   pendingAdd = addQueue.shift() || null;
@@ -265,14 +339,34 @@ $('#addBrowse').onclick = async () => {
 };
 $('#addConfirm').onclick = async () => {
   const p = pendingAdd;
+  if (!p || waitingForFiles) return;
   const dir = $('#addPath').value.trim();
-  nextAdd(); // закрываем диалог сразу, добавление идёт в фоне
-  if (!p) return;
-  log('Добавление торрента…');
-  const res = p.kind === 'magnet'
-    ? await window.api.addMagnet(p.uri, dir || undefined)
-    : await window.api.addBuffer(p.buf, dir || undefined);
-  log(res.ok ? (res.dup ? 'Уже добавлен' : 'Торрент добавлен') : 'Ошибка: ' + res.error);
+  const addModal = $('#addModal');
+  waitingForFiles = true;
+  addModal.setAttribute('aria-busy', 'true');
+  $('#addWhat').textContent = 'Получение списка файлов…';
+  addModal.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+  try {
+    const res = p.kind === 'magnet'
+      ? await window.api.addMagnet(p.uri, dir || undefined)
+      : await window.api.addBuffer(p.buf, dir || undefined);
+    if (res.torrent?.awaitingFileSelection && openFilePicker(res.torrent, nextAdd)) {
+      addModal.classList.add('hidden');
+      return;
+    }
+    if (!res.ok && res.infoHash) {
+      log('Когда появятся метаданные, откройте «Файлы» и подтвердите выбор.');
+    } else {
+      log(res.ok ? (res.dup ? 'Уже добавлен' : 'Торрент добавлен') : 'Ошибка: ' + res.error);
+    }
+  } catch (e) {
+    log('Ошибка добавления: ' + e.message);
+  } finally {
+    waitingForFiles = false;
+    addModal.removeAttribute('aria-busy');
+    addModal.querySelectorAll('button, input').forEach((el) => { el.disabled = false; });
+  }
+  nextAdd();
   refresh();
 };
 $('#addCancel').onclick = () => nextAdd(); // пропустить текущий
@@ -455,7 +549,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/' && document.activeElement !== $('#search')) { e.preventDefault(); $('#search').focus(); }
   if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); $('#magnet').focus(); }
   if (e.key === 'Escape') {
-    if (!$('#addModal').classList.contains('hidden')) { nextAdd(); return; }
+    if (filePicker) { closeFilePicker(); return; }
+    if (!$('#addModal').classList.contains('hidden')) { if (!waitingForFiles) nextAdd(); return; }
     if (!$('#removeModal').classList.contains('hidden')) { closeRemove(); return; }
     if (!$('#aboutModal').classList.contains('hidden')) { $('#aboutModal').classList.add('hidden'); return; }
     $('#search').value = ''; ui.search = ''; saveUi(); render(lastData); $('#search').blur();

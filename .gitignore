@@ -15,3 +15,6 @@ versions/
 # test artifacts
 selftest.log
 electron.log
+
+# Local session export
+/~/kimi-migration/

@@ -65,6 +65,13 @@ async function addViaDialog(magnet, customPath) {
   const pathVal = await evaljs(`document.querySelector('#addPath').value`);
   if (customPath) await evaljs(`(() => { document.querySelector('#addPath').value = ${JSON.stringify(customPath)}; })()`);
   await evaljs(`document.querySelector('#addConfirm').click()`);
+  let pickerOpen = false;
+  for (let i = 0; i < 50 && !pickerOpen; i++) {
+    pickerOpen = await evaljs(`!document.querySelector('#filesModal').classList.contains('hidden')`);
+    if (!pickerOpen) await sleep(300);
+  }
+  check('выбор файлов до загрузки', pickerOpen);
+  if (pickerOpen) await evaljs(`document.querySelector('#filesApply').click()`);
   return { modalOpen, pathVal };
 }
 
@@ -79,7 +86,7 @@ console.log('  папка по умолчанию:', defaultDir);
 
 // 0. строка торрента (восстановление из state.json); если пусто — добавим
 if (!(await waitRow(true, 15))) {
-  await evaljs(`window.api.addMagnet(${JSON.stringify(magnet)})`);
+  await addViaDialog(magnet, null);
   await waitRow(true, 25);
 }
 check('строка торрента отрисована', await rowExists());

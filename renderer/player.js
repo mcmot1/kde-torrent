@@ -3,25 +3,32 @@ const hash = q.get('hash');
 const index = Number(q.get('index'));
 const name = q.get('name') || '';
 const AUDIO = ['mp3', 'flac', 'ogg', 'wav', 'm4a', 'm4b'];
+const ext = (name.split('.').pop() || '').toLowerCase();
+const media = document.getElementById(AUDIO.includes(ext) ? 'audioPlayer' : 'player');
 
 document.getElementById('name').textContent = name;
 
 window.api.streamUrl(hash, index).then((url) => {
   if (!url) { msg('Потоковый сервер недоступен'); return; }
-  const ext = (name.split('.').pop() || '').toLowerCase();
-  const el = document.getElementById(AUDIO.includes(ext) ? 'audioPlayer' : 'player');
-  el.style.display = 'block';
-  el.src = url;
-  el.onerror = () => msg('Формат не поддерживается встроенным плеером. Дождитесь конца загрузки и откройте файл в системном плеере.');
-  el.onloadeddata = () => msg('');
+  media.style.display = 'block';
+  media.onerror = () => msg('Формат не поддерживается встроенным плеером. Дождитесь конца загрузки и откройте файл в системном плеере.');
+  media.onloadeddata = () => msg('');
+  media.src = url;
 });
 
 function msg(t) { document.getElementById('msg').textContent = t; }
 
 document.addEventListener('keydown', (e) => {
-  const el = document.querySelector('video, audio');
-  if (!el) return;
-  if (e.key === ' ') { e.preventDefault(); el.paused ? el.play() : el.pause(); }
-  if (e.key === 'ArrowRight') el.currentTime += 10;
-  if (e.key === 'ArrowLeft') el.currentTime -= 10;
+  if (e.defaultPrevented || !media.hasAttribute('src') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === ' ') {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (media.paused) media.play().catch(() => msg('Не удалось запустить воспроизведение.'));
+    else media.pause();
+  } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    if (!Number.isFinite(media.duration)) return;
+    e.preventDefault();
+    const offset = e.key === 'ArrowRight' ? 10 : -10;
+    media.currentTime = Math.max(0, Math.min(media.currentTime + offset, media.duration));
+  }
 });

@@ -1,7 +1,6 @@
 // Builds the .exe installer via electron-builder's programmatic API.
-// This environment's "node" is actually an Electron binary (Kimi.exe) in
-// run-as-node mode, which breaks electron-builder (asar fs override).
-// So we re-exec this script under the portable real Node.js in tools/node.
+// Electron in run-as-node mode overrides asar filesystem handling.
+// When running under Electron, restart this script with portable Node.js.
 // Build output goes to the OS temp dir (workspace folders are watched by
 // background processes that lock freshly created .asar files); the final
 // installer is then copied back into the workspace dist/ folder.

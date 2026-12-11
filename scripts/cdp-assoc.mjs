@@ -81,6 +81,9 @@ check('предложен путь по умолчанию: ' + pathVal, pathVal
 await evaljs(`document.querySelector('#addConfirm').click()`);
 let logTxt = '';
 for (let i = 0; i < 30; i++) {
+  await evaljs(`if (!document.querySelector('#filesModal').classList.contains('hidden')) {
+    document.querySelector('#filesApply').click();
+  }`);
   logTxt = await evaljs(`document.querySelector('#log').textContent`);
   if (/Уже добавлен|Торрент добавлен|Ошибка/.test(logTxt)) break;
   await sleep(1000);

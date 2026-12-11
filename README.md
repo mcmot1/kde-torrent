@@ -15,11 +15,11 @@
 - Скачивание по magnet‑ссылкам и `.torrent` файлам (drag‑and‑drop в окно)
 - Встроенный плеер: стриминг видео/аудио во время загрузки, с перемоткой
 - Пауза, возобновление, удаление, копирование magnet‑ссылки
-- Выборочная загрузка файлов внутри торрента
+- Выборочная загрузка файлов. При добавлении подтвердите список файлов до начала загрузки. Чтобы изменить выбор позже, нажмите «Файлы» в строке торрента.
 - Поиск, фильтры по статусу, сортировка по колонкам
 - График скорости и сессионная статистика (скачано/роздано)
 - Создание собственного торрента из файла или папки (раздача)
-- Watch‑папка: автоматическое добавление новых `.torrent` файлов
+- Watch‑папка: новые `.torrent` файлы автоматически попадают в очередь на подтверждение загрузки
 - Системный трей, уведомления о завершении, прогресс в панели задач
 - Сохранение торрентов и размера окна между запусками
 - Ограничение скорости загрузки и отдачи (КБ/с)
@@ -63,11 +63,11 @@ Desktop torrent client for Windows built on **Electron + WebTorrent**. Russian-l
 - Download via magnet links and .torrent files (drag & drop into the window)
 - Built-in player: streams video/audio while downloading, with seek support
 - Pause, resume, remove, copy magnet link
-- Selective file download inside a torrent
+- Select files before starting a download, or change the selection from the torrent's Files button.
 - Search, status filters, sortable columns
 - Speed graph and session statistics (downloaded/uploaded)
 - Create your own torrent from a file or folder (seeding)
-- Watch folder: automatically adds new .torrent files
+- Watch folder: queues new .torrent files for confirmation
 - System tray, completion notifications, taskbar progress
 - Torrents and window size persist between launches
 - Download and upload speed limits (KB/s)
