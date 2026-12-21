@@ -8,6 +8,7 @@ const os = require('os');
 const http = require('http');
 const { pipeline } = require('stream');
 const { execFile } = require('child_process');
+const sharedFileStore = require('./shared-file-store');
 
 const MEDIA_EXT = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'mpg', 'mpeg', 'mp3', 'flac', 'ogg', 'wav', 'm4a', 'm4b'];
 const MIME = {
@@ -194,6 +195,9 @@ const awaitingFileSelection = new Set();
 const deselectedMap = new Map();       // infoHash -> Set(fileIndex)
 let watchKnown = null;                 // watch folder files already seen
 let watchTimer = null;
+let stateTimer = null;
+let FileStore;
+const savedEntries = new Map();
 
 // ---------- settings & state ----------
 
@@ -210,30 +214,51 @@ function deselected(hash) {
   if (!deselectedMap.has(hash)) deselectedMap.set(hash, new Set());
   return deselectedMap.get(hash);
 }
+function magnetKey(magnet) {
+  return /[?&]xt=urn:btih:([a-f0-9]{40})(?:&|$)/i.exec(magnet)?.[1].toLowerCase() || magnet;
+}
+
 function saveState() {
   if (!client || !stateFile) return;
-  saveJSON(stateFile, {
-    // magnets — для совместимости со старым форматом; entries — с папкой
-    // загрузки, паузой и снятыми галочками файлов
-    magnets: client.torrents.map((t) => t.magnetURI).filter(Boolean),
-    entries: client.torrents
-      .map((t) => ({
-        magnet: t.magnetURI,
-        path: t.path,
-        paused: pausedSet.has(t.infoHash),
-        ...(awaitingFileSelection.has(t.infoHash) ? { awaitingFileSelection: true } : {}),
-        files: [...(deselectedMap.get(t.infoHash) || [])].sort((a, b) => a - b),
-      }))
-      .filter((e) => e.magnet),
-  });
+  for (const t of client.torrents) {
+    if (!t.magnetURI || t.seedingPending) continue;
+    const key = magnetKey(t.magnetURI);
+    const entry = {
+      ...savedEntries.get(key),
+      magnet: t.magnetURI,
+      path: t.path,
+      paused: pausedSet.has(t.infoHash),
+      awaitingFileSelection: awaitingFileSelection.has(t.infoHash),
+      files: [...(deselectedMap.get(t.infoHash) || [])].sort((a, b) => a - b),
+    };
+    if (t.torrentFile) entry.metadata = Buffer.from(t.torrentFile).toString('base64');
+    if (t.ready && t.resumeStore && !t.resumeStore.pendingWrites && t.bitfield) {
+      try {
+        const files = t.resumeStore.checkpoint();
+        if (files) entry.checkpoint = { bitfield: Buffer.from(t.bitfield.buffer).toString('base64'), files };
+        else delete entry.checkpoint;
+      } catch (error) {
+        delete entry.checkpoint;
+        appLog('Не удалось сохранить проверенные блоки: ' + error.message);
+      }
+    }
+    savedEntries.set(key, entry);
+  }
+  const entries = [...savedEntries.values()];
+  try {
+    const temp = stateFile + '.tmp';
+    fs.writeFileSync(temp, JSON.stringify({ magnets: entries.map((e) => e.magnet), entries }, null, 2));
+    fs.renameSync(temp, stateFile);
+  } catch (error) { appLog('Ошибка сохранения торрентов: ' + error.message); }
 }
 
 // ---------- webtorrent ----------
 
 async function getClient() {
   if (client) return client;
-  const mod = await import('webtorrent');
+  const [mod, storeModule] = await Promise.all([import('webtorrent'), import('fs-chunk-store')]);
   if (client) return client;
+  FileStore = sharedFileStore(storeModule.default);
   const WebTorrent = mod.default || mod;
   client = new WebTorrent({
     maxConns: settings.maxConns || 55,
@@ -274,6 +299,9 @@ function serialize(t) {
     downloaded: t.downloaded,
     uploaded: t.uploaded,
     progress: t.progress,
+    checking: !!t.metadata && !t.ready,
+    checkProgress: t.metadata && !t.ready && !t._hasStartupBitfield && t.pieces.length
+      ? Math.min(1, (t.resumeStore?.checkedPieces.size || 0) / t.pieces.length) : null,
     downloadSpeed: t.downloadSpeed,
     uploadSpeed: t.uploadSpeed,
     numPeers: t.numPeers,
@@ -311,7 +339,7 @@ function listPeers(hash) {
   return out;
 }
 
-async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused, deselected: desel, chooseFiles = false } = {}) {
+async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused, deselected: desel, chooseFiles = false, resumeEntry } = {}) {
   const c = await getClient();
   // WebTorrent accepts magnet URIs / infoHashes / Buffer, but NOT file paths.
   // Convert a .torrent file path into its raw bytes.
@@ -331,10 +359,31 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused,
   // только после асинхронного парсинга, а восстановленное состояние
   // (пауза/выбор файлов) нужно засеять ДО события metadata
   let srcHash = null;
+  let bitfield;
   try {
     const pt = await import('parse-torrent');
-    const parsed = await (pt.default || pt)(input); // parse-torrent 11.x — async
+    const parse = pt.default || pt;
+    let parsed = await parse(input);
     if (parsed && parsed.infoHash) srcHash = parsed.infoHash.toLowerCase();
+    if (resumeEntry?.metadata) {
+      try {
+        const cached = Buffer.from(resumeEntry.metadata, 'base64');
+        const metadata = await parse(cached);
+        if (metadata.infoHash === srcHash) {
+          input = cached;
+          parsed = metadata;
+        }
+      } catch (error) { appLog('Кэш метаданных недоступен: ' + error.message); }
+    }
+    if (resumeEntry?.checkpoint && parsed.pieces && parsed.files) {
+      const store = new FileStore(parsed.pieceLength, { path: dlPath, files: parsed.files, length: parsed.length });
+      const saved = resumeEntry.checkpoint;
+      const bits = Buffer.from(saved.bitfield, 'base64');
+      if (bits.length === Math.ceil(parsed.pieces.length / 8) &&
+          JSON.stringify(store.snapshot()) === JSON.stringify(saved.files)) {
+        bitfield = bits;
+      }
+    }
   } catch (e) { /* некорректный ввод — addTorrent вернёт ошибку ниже */ }
   // NOTE: client.get() is ASYNC in WebTorrent 3.x — without await it returns a
   // Promise (always truthy), which used to make every add a false "duplicate".
@@ -346,7 +395,7 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused,
     let waitingForSelection = false;
     const finish = (res) => { if (!done) { done = true; resolve(res); } };
     let t;
-    try { t = c.add(input, { path: dlPath, deselect: true }); } catch (e) { return finish({ ok: false, error: e.message }); }
+    try { t = c.add(input, { path: dlPath, deselect: true, store: FileStore, bitfield }); } catch (e) { return finish({ ok: false, error: e.message }); }
     // восстановленное состояние (пауза/выбор файлов) применится в applySelections на metadata
     const seedHash = srcHash || t.infoHash;
     if (seedHash && paused) pausedSet.add(seedHash);
@@ -388,7 +437,11 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused,
       send('log', 'Ошибка торрента: ' + e.message);
       finish({ ok: false, error: e.message });
     });
-    t.on('ready', () => finish({ ok: true, infoHash: t.infoHash }));
+    t.on('ready', () => {
+      t.resumeStore?.checkedPieces.clear();
+      saveState();
+      finish({ ok: true, infoHash: t.infoHash });
+    });
     const timer = setTimeout(() => finish({ ok: false, infoHash: t.infoHash, error: 'Таймаут ожидания торрента' }), timeoutMs);
     timer.unref();
     t.once('ready', () => clearTimeout(timer));
@@ -743,6 +796,7 @@ app.whenReady().then(async () => {
       appLog('Торрент удалён' + (deleteFiles ? ' вместе с файлами' : '') + ': ' + (t.name || hash));
     }
     pausedSet.delete(hash); deselectedMap.delete(hash); awaitingFileSelection.delete(hash);
+    savedEntries.delete(hash);
     saveState();
     return listTorrents();
   });
@@ -820,11 +874,13 @@ app.whenReady().then(async () => {
       input = res.filePaths.length === 1 ? res.filePaths[0] : res.filePaths;
     }
     return new Promise((resolve) => {
-      c.seed(input, (t) => {
+      const seeding = c.seed(input, { store: FileStore }, (t) => {
+        t.seedingPending = false;
         pausedSet.add(t.infoHash); // seeds don't "download"
         saveState();
         resolve({ ok: true, magnetURI: t.magnetURI, name: t.name });
       });
+      seeding.seedingPending = true;
     });
   });
   ipcMain.handle('settings-get', () => ({ ...settings, downloadDir: downloadDir() }));
@@ -899,9 +955,11 @@ app.whenReady().then(async () => {
   const entries = Array.isArray(saved.entries) && saved.entries.length
     ? saved.entries
     : (saved.magnets || []).map((m) => ({ magnet: m }));
+  for (const e of entries) if (e.magnet) savedEntries.set(magnetKey(e.magnet), e);
   for (const e of entries) {
-    addTorrent(e.magnet, { path: e.path, paused: e.paused, deselected: e.files, chooseFiles: e.awaitingFileSelection === true }).catch(() => {});
+    if (e.magnet) addTorrent(e.magnet, { path: e.path, paused: e.paused, deselected: e.files, chooseFiles: e.awaitingFileSelection === true, resumeEntry: e }).catch(() => {});
   }
+  stateTimer = setInterval(saveState, 30000);
 
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);
@@ -949,7 +1007,11 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-app.on('before-quit', () => { isQuitting = true; });
+app.on('before-quit', () => {
+  if (!isQuitting || client) saveState();
+  isQuitting = true;
+  if (stateTimer) clearInterval(stateTimer);
+});
 app.on('window-all-closed', async () => {
   if (isQuitting) {
     if (watchTimer) clearInterval(watchTimer);

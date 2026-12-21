@@ -49,7 +49,7 @@ async function prepareStaging() {
   fs.writeFileSync(path.join(staging, 'package.json'), JSON.stringify(pkg, null, 2));
   fs.copyFileSync(path.join(root, 'CHANGELOG.md'), path.join(staging, 'CHANGELOG.md'));
 
-  for (const f of ['main.js', 'preload.js', 'launch.js']) {
+  for (const f of ['main.js', 'shared-file-store.js', 'preload.js', 'launch.js']) {
     obfuscateSyncList.push([path.join(root, f), path.join(staging, f)]);
   }
   copyTree(path.join(root, 'renderer'), path.join(staging, 'renderer'));

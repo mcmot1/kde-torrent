@@ -33,6 +33,7 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function statusOf(t) {
+  if (t.checking) return ['Проверка файлов', '', 1];
   if (t.done) return ['Скачан', 'status-done', 3];
   if (t.awaitingFileSelection) return ['Выбор файлов', 'status-paused', 2];
   if (t.paused) return ['Пауза', 'status-paused', 2];
@@ -75,7 +76,8 @@ function render(data) {
 
   list.innerHTML = torrents.map((t) => {
     const [status, cls] = statusOf(t);
-    const pct = (t.progress * 100).toFixed(1);
+    const pct = ((t.checking ? t.checkProgress ?? 0 : t.progress) * 100).toFixed(1);
+    const progressLabel = t.checking ? (t.checkProgress == null ? 'Проверка…' : 'Проверка ' + pct + '%') : pct + '%';
     // NOTE: CSP запрещает inline-обработчики (onclick=...) — только data-action,
     // клики разбирает делегированный слушатель на tbody (см. ниже).
     const btn = t.paused
@@ -84,7 +86,7 @@ function render(data) {
     const rows = [`<tr class="${t.done ? 'done' : ''}">
       <td class="name" title="${esc(t.name)}" data-action="toggleFiles" data-hash="${t.infoHash}">${esc(t.name)}</td>
       <td>${fmtBytes(t.length)}</td>
-      <td><div class="progress"><div style="width:${pct}%"></div></div><span>${pct}%</span></td>
+      <td><div class="progress"><div style="width:${pct}%"></div></div><span>${progressLabel}</span></td>
       <td>${fmtSpeed(t.downloadSpeed)}</td>
       <td>${fmtSpeed(t.uploadSpeed)}</td>
       <td>${t.numPeers}</td>

@@ -1,6 +1,6 @@
 {
   "name": "kde-torrent",
-  "version": "0.4.19",
+  "version": "0.4.20",
   "description": "Desktop torrent client (Electron + WebTorrent)",
   "main": "main.js",
   "scripts": {
@@ -20,6 +20,7 @@
     },
     "files": [
       "main.js",
+      "shared-file-store.js",
       "preload.js",
       "launch.js",
       "renderer/**",
