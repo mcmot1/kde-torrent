@@ -10,6 +10,8 @@ const { pipeline } = require('stream');
 const { execFile } = require('child_process');
 const sharedFileStore = require('./shared-file-store');
 
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=1024');
+
 const MEDIA_EXT = ['mp4', 'mkv', 'webm', 'avi', 'mov', 'mpg', 'mpeg', 'mp3', 'flac', 'ogg', 'wav', 'm4a', 'm4b'];
 const MIME = {
   mp4: 'video/mp4', mkv: 'video/x-matroska', webm: 'video/webm', avi: 'video/x-msvideo',
@@ -141,7 +143,7 @@ let isQuitting = false;
 
 let userDataDir = null;
 let settings = {
-  downloadDir: null, watchFolder: '', maxConns: 55,
+  downloadDir: null, watchFolder: '', maxConns: 30,
   updateRepo: 'mcmot1/kde-torrent', downLimit: 0, upLimit: 0,
 };
 let stateFile = null;
@@ -210,6 +212,11 @@ function saveJSON(file, data) {
 function downloadDir() {
   return settings.downloadDir || path.join(os.homedir(), 'Downloads', 'kde_torrent');
 }
+function connectionLimit(value) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return 30;
+  return Math.max(10, Math.min(40, Math.round(parsed)));
+}
 function deselected(hash) {
   if (!deselectedMap.has(hash)) deselectedMap.set(hash, new Set());
   return deselectedMap.get(hash);
@@ -261,7 +268,8 @@ async function getClient() {
   FileStore = sharedFileStore(storeModule.default);
   const WebTorrent = mod.default || mod;
   client = new WebTorrent({
-    maxConns: settings.maxConns || 55,
+    maxConns: connectionLimit(settings.maxConns),
+    storeCacheSlots: 0,
     downloadLimit: (settings.downLimit || 0) > 0 ? settings.downLimit * 1024 : -1,
     uploadLimit: (settings.upLimit || 0) > 0 ? settings.upLimit * 1024 : -1,
   });
@@ -395,7 +403,16 @@ async function addTorrent(source, { timeoutMs = 15000, path: customPath, paused,
     let waitingForSelection = false;
     const finish = (res) => { if (!done) { done = true; resolve(res); } };
     let t;
-    try { t = c.add(input, { path: dlPath, deselect: true, store: FileStore, bitfield }); } catch (e) { return finish({ ok: false, error: e.message }); }
+    try {
+      t = c.add(input, {
+        path: dlPath,
+        deselect: true,
+        store: FileStore,
+        storeCacheSlots: 0,
+        maxWebConns: 2,
+        bitfield,
+      });
+    } catch (e) { return finish({ ok: false, error: e.message }); }
     // восстановленное состояние (пауза/выбор файлов) применится в applySelections на metadata
     const seedHash = srcHash || t.infoHash;
     if (seedHash && paused) pausedSet.add(seedHash);
@@ -767,6 +784,7 @@ app.whenReady().then(async () => {
   stateFile = path.join(userDataDir, 'state.json');
   settingsFile = path.join(userDataDir, 'settings.json');
   settings = { ...settings, ...loadJSON(settingsFile, {}) };
+  settings.maxConns = connectionLimit(settings.maxConns);
   fs.mkdirSync(downloadDir(), { recursive: true });
 
   ipcMain.handle('add-magnet', (_e, { uri, path: dlPath }) => addTorrent(uri, { path: dlPath, chooseFiles: true }));
@@ -960,6 +978,11 @@ app.whenReady().then(async () => {
     if (e.magnet) addTorrent(e.magnet, { path: e.path, paused: e.paused, deselected: e.files, chooseFiles: e.awaitingFileSelection === true, resumeEntry: e }).catch(() => {});
   }
   stateTimer = setInterval(saveState, 30000);
+  setInterval(() => {
+    const memory = process.memoryUsage();
+    appLog('MEM rss=' + Math.round(memory.rss / 1048576) + 'MB heap=' +
+      Math.round(memory.heapUsed / 1048576) + 'MB torrents=' + (client ? client.torrents.length : 0));
+  }, 60000).unref();
 
   // watch folder scan
   watchTimer = setInterval(rescanWatchFolder, 15000);

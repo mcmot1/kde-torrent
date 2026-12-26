@@ -475,7 +475,7 @@ $('#saveSettingsBtn').onclick = async () => {
   const patch = {
     downloadDir: $('#setDownloadDir').value.trim() || null,
     watchFolder: $('#setWatchFolder').value.trim(),
-    maxConns: Number($('#setMaxConns').value) || 55,
+    maxConns: Math.max(10, Math.min(40, Number($('#setMaxConns').value) || 30)),
     downLimit: Number($('#setDownLimit').value) || 0,
     upLimit: Number($('#setUpLimit').value) || 0,
     updateRepo: $('#setUpdateRepo').value.trim(),
@@ -491,7 +491,7 @@ $('#saveSettingsBtn').onclick = async () => {
 window.api.settingsGet().then((s) => {
   $('#setDownloadDir').value = s.downloadDir || '';
   $('#setWatchFolder').value = s.watchFolder || '';
-  $('#setMaxConns').value = s.maxConns || 55;
+  $('#setMaxConns').value = s.maxConns || 30;
   $('#setDownLimit').value = s.downLimit || 0;
   $('#setUpLimit').value = s.upLimit || 0;
   $('#setUpdateRepo').value = s.updateRepo || '';
